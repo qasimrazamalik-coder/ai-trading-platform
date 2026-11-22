@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import threading
 import urllib.request
@@ -19,6 +20,7 @@ from quant_os_core.agents.simulator import ExitPolicy
 from quant_os_core.agents.trade_plan import PlanGovernor, TradePlan
 from quant_os_core.backtesting.models import OrderSide, OrderStatus
 from quant_os_core.execution.broker import PaperBroker
+from quant_os_core.execution.models import BrokerPosition
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
 from quant_os_core.ml.champion import compare, run_gate
 from quant_os_core.ops.alerts import MultiSink, NtfySink, StoreSink, WebhookSink
@@ -367,6 +369,135 @@ def test_paper_loop_pauses_on_mismatch_and_kill_switch_flattens(tmp_path: Path) 
     trader.store.set_kill_switch(True, "test")
     killed = trader.step(T0 + timedelta(hours=2), {"BTC/USD": _bars(["100", "100", "99"])})
     assert killed.killed and killed.exits == ["BTC/USD"] and not trader.store.open_positions()
+
+
+def test_paper_loop_measures_profit_from_the_real_entry_fill(tmp_path: Path) -> None:
+    broker = PaperBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("99"))  # plan says 100, the limit fills at 99
+    trader.step(T0, {"BTC/USD": _bars(["99"])})
+    broker.update_mark(iid, Decimal("111"))
+    report = trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["99", "111"])})
+    assert report.exits == ["BTC/USD"]
+    trade = trader.store.closed_trades()[-1]
+    assert trade.profit_ratio == Decimal("111") / Decimal("99") - Decimal("1")
+
+
+def test_paper_loop_keeps_a_partial_fill_when_the_rest_times_out(tmp_path: Path) -> None:
+    class PartialBroker(PaperBroker):
+        """Fills half of every buy; the broker account shows only that half."""
+
+        def _half(self, state):  # type: ignore[no-untyped-def]
+            half = state.submitted_quantity / 2
+            status = (
+                OrderStatus.CANCELLED
+                if state.status is OrderStatus.CANCELLED
+                else OrderStatus.PARTIALLY_FILLED
+            )
+            return state.model_copy(update={"status": status, "filled_quantity": half})
+
+        def order(self, client_order_id):  # type: ignore[no-untyped-def]
+            state = super().order(client_order_id)
+            if state is None or "-sell-" in client_order_id:
+                return state
+            return self._half(state)
+
+        def cancel(self, client_order_id):  # type: ignore[no-untyped-def]
+            super().cancel(client_order_id)
+            state = super().order(client_order_id)
+            assert state is not None
+            return self._half(state.model_copy(update={"status": OrderStatus.CANCELLED}))
+
+        def account(self):  # type: ignore[no-untyped-def]
+            snap = super().account()
+            positions = tuple(
+                BrokerPosition(p.instrument_id, p.quantity / 2, p.average_price, p.mark_price)
+                for p in snap.positions
+            )
+            return dataclasses.replace(snap, positions=positions)
+
+    broker = PartialBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    first = trader.step(T0, {"BTC/USD": _bars(["100"])})
+    assert first.entries_submitted == ["BTC/USD"]
+    assert not first.unknown_state  # the half already filled is not a "mismatch"
+    submitted = trader.store.pending()[0]["quantity"]
+    working = trader.step(T0 + timedelta(minutes=5), {"BTC/USD": _bars(["100", "100"])})
+    assert not working.unknown_state  # half bought, half still working: no mismatch
+    late = T0 + timedelta(minutes=31)
+    second = trader.step(late, {"BTC/USD": _bars(["100", "100"])})
+    assert second.fills == ["BTC/USD"] and not second.unknown_state
+    assert trader.store.open_positions()[0].position.quantity == submitted / 2
+    assert not trader.store.pending()
+
+
+def test_paper_loop_keeps_tracking_an_entry_whose_cancel_fails(tmp_path: Path) -> None:
+    class StuckBroker(PaperBroker):
+        """Buys never fill and cannot be cancelled until ``fixed`` is set."""
+
+        fixed = False
+
+        def submit(self, request):  # type: ignore[no-untyped-def]
+            if request.side is OrderSide.BUY:
+                request = request.model_copy(update={"limit_price": Decimal("1")})
+            return super().submit(request)
+
+        def cancel(self, client_order_id):  # type: ignore[no-untyped-def]
+            if not self.fixed:
+                raise ConnectionError("cancel timed out")
+            return super().cancel(client_order_id)
+
+    broker = StuckBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    assert len(trader.store.pending()) == 1
+    late = trader.step(T0 + timedelta(minutes=31), {"BTC/USD": _bars(["100", "100"])})
+    assert any("cancel failed" in i for i in late.issues)
+    assert len(trader.store.pending()) == 1  # the live order is still tracked
+    broker.fixed = True
+    trader.step(T0 + timedelta(minutes=32), {"BTC/USD": _bars(["100", "100", "100"])})
+    assert not trader.store.pending() and not trader.store.open_positions()
+
+
+def test_paper_loop_records_the_broker_exit_price_when_the_fill_arrives_late(
+    tmp_path: Path,
+) -> None:
+    class SlowExitBroker(PaperBroker):
+        """Market sells come back unfilled; the fill shows up on the next lookup."""
+
+        def submit(self, request):  # type: ignore[no-untyped-def]
+            state = super().submit(request)
+            if request.side is OrderSide.SELL:
+                return state.model_copy(
+                    update={"status": OrderStatus.PENDING, "average_fill_price": None}
+                )
+            return state
+
+    broker = SlowExitBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("50")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    broker.update_mark(iid, Decimal("111"))
+    trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "111"])})
+    real_exit = broker.fills[-1].price  # 111 less 50 bps of slippage
+    assert real_exit < Decimal("111")
+    trade = trader.store.closed_trades()[-1]
+    entry = broker.fills[0].price
+    assert trade.profit_ratio == real_exit / entry - Decimal("1")
 
 
 def test_paper_loop_fails_closed_when_broker_is_down(tmp_path: Path) -> None:

@@ -30,6 +30,14 @@
   `deposit_projection` tool. Guardrail 10 now allows 2% risk per trade, but only when the owner
   selects the Growth dial; the default stays 1%.
 
+### Fixed
+
+- Paper loop accuracy: trade profit is now measured from the actual entry fill price, not the
+  planned entry; an entry that times out or is cancelled after a partial fill keeps the shares
+  already bought as a position (and the kill switch flattens them); shares bought by a still
+  working entry no longer trigger a false position mismatch; an exit whose market fill is
+  reported late is looked up once more so the broker's real exit price is recorded.
+
 ## 1.0.0 — 2026-09-14
 
 First research + paper-trading release.
