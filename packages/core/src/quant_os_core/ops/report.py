@@ -305,7 +305,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print, do not send")
     args = parser.parse_args(argv)
     config = json.loads(args.config.read_text("utf-8"))
-    store = StateStore(args.state or Path(config.get("state", "state/trading.db")))
+    from quant_os_core.ops.run_paper import resolved_state
+
+    store = StateStore(args.state or resolved_state(args.config))
     report = build_report(store, config)
     print(report.text(), file=sys.stdout)
     if not args.dry_run:

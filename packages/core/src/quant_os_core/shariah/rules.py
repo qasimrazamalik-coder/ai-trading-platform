@@ -9,6 +9,7 @@ Rule identifiers follow ``docs`` section 4 of the research report (R1-R17). Rule
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
@@ -111,6 +112,23 @@ class ShariahProfile:
     # judge them (a sukuk fund, a physical-gold trust). ETFs only; every other instrument
     # and every other rule still applies. Recorded in the config and in GUARDRAILS.md.
     owner_approved_funds: frozenset[str] = field(default_factory=frozenset)
+    # False only for the owner's conventional (non-halal) mode; see ``conventional``.
+    halal: bool = True
+
+    @classmethod
+    def conventional(cls) -> ShariahProfile:
+        """Owner decision (2026-11-23): an optional conventional mode. Trades are NOT halal.
+
+        It skips only the screens of what may be bought: the sector and AAOIFI ratio screens
+        (R6, R7) and the crypto token screen (R13). Everything else stays enforced: spot only,
+        no futures, options, CFDs, perpetuals or leveraged tokens (R1, R2), no margin or
+        financing (R3, R5), no short selling (R4), no speculative forex (R10), licensed venues
+        only (R14). Off by default; chosen with the ``shariah_mode`` setting.
+        """
+
+        return cls(
+            madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO, allow_pre_settlement_resale=True, halal=False
+        )
 
     @classmethod
     def spot_crypto_and_day_trading(cls) -> ShariahProfile:
@@ -292,6 +310,12 @@ class ShariahGate:
             return ShariahDecision(
                 False, "R3", "order exceeds free cash; leverage is not permitted"
             )
+        if not self.profile.halal:  # conventional mode: no R6, R7 or R13 screens
+            if instrument.asset_class is AssetClass.CRYPTO:
+                derivative = _derivative_token(instrument, crypto_asset)
+                if derivative:
+                    return ShariahDecision(False, "R2", derivative)
+            return ShariahDecision(True, "CONV", "conventional mode: not screened, not halal")
         if instrument.asset_class in {AssetClass.EQUITY, AssetClass.ETF}:
             approved = (
                 instrument.asset_class is AssetClass.ETF
@@ -311,6 +335,27 @@ class ShariahGate:
             if not token.allowed:
                 return token
         return _ALLOW
+
+
+_DERIVATIVE_CATEGORIES = frozenset({"leveraged_token", "derivative", "perpetual"})
+_LEVERAGED_SYMBOL = re.compile(r"\d+[LS]$")  # BTC3L, ETH5S
+
+
+def _derivative_token(instrument: Instrument, asset: CryptoAsset | None) -> str:
+    """Why a token counts as a derivative (R2), or '' when it does not.
+
+    Applies in both modes. Without a token profile nothing is known, so the buy is refused.
+    """
+
+    if asset is None:
+        return "no token profile; cannot rule out a leveraged or derivative token"
+    if asset.is_leveraged_token or asset.category.strip().lower() in _DERIVATIVE_CATEGORIES:
+        return "leveraged and derivative tokens hold derivatives"
+    base = instrument.instrument_id.symbol.upper().split("/")[0].split("-")[0]
+    up_down = len(base) >= 5 and base.endswith(("UP", "DOWN"))  # BTCUP, not JUP
+    if _LEVERAGED_SYMBOL.search(base) or base.endswith(("BULL", "BEAR")) or up_down:
+        return f"'{base}' is named like a leveraged token"
+    return ""
 
 
 def halal_risk_limits(**overrides: Decimal) -> RiskLimits:

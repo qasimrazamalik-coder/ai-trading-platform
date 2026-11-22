@@ -89,6 +89,19 @@ Every closed trade grades the analysts who called it; council weights follow the
 
 Back up `state/` daily (copy the folder while the loop is stopped, or use `sqlite3 .backup`).
 
+### 4b. Halal or conventional mode
+
+The bot starts in halal mode. To paper trade without the Shariah screens:
+
+1. Close every position and cancel every open order in the current mode (or let them exit).
+2. In the dashboard settings panel, set `shariah_mode` to `conventional` and save.
+3. Restart the loop. It refuses to start while the other mode still holds positions.
+4. Start the dashboard with `--config paper_core.json` and no `--state`: it opens the state
+   file of the current mode, so the kill switch reaches the running loop.
+
+Conventional trades are not halal. Derivatives, margin and short selling stay blocked in both
+modes. Switch back the same way.
+
 ### 5a. Watchdog alerts and broker stops
 
 | Alert | Meaning | What you do |

@@ -30,7 +30,23 @@
   `deposit_projection` tool. Guardrail 10 now allows 2% risk per trade, but only when the owner
   selects the Growth dial; the default stays 1%.
 
+- Conventional (non-halal) paper mode, owner decision 2026-11-23: the `shariah_mode`
+  setting switches between `halal` (default) and `conventional`. Conventional skips only the
+  sector, AAOIFI ratio and crypto token screens; derivatives, leveraged tokens, margin, short
+  selling and every risk limit stay blocked. It applies at the next start, is refused while
+  the other mode holds positions or the shared broker account is not flat, keeps its own
+  state file (the dashboard, report and readiness check follow it), and shows on the
+  dashboard. Crypto in conventional mode still needs a token profile, and leveraged or
+  derivative tokens stay blocked by category or name. Recorded in GUARDRAILS.md.
+
 ### Fixed
+
+- Web terminal paper API: buys now pass the Shariah gate (screening data required), may not
+  spend more than free cash less open buys (no margin), and respect the 20% position cap,
+  counting open buys; market and stop buys are priced at the worse of mark and stop plus
+  fees and slippage.
+- Dashboard: fees are summed in SQLite instead of loading every closed trade; unwanted request
+  bodies are drained only up to 64 KB.
 
 - Paper loop accuracy: trade profit is now measured from the actual entry fill price, not the
   planned entry; an entry that times out or is cancelled after a partial fill keeps the shares

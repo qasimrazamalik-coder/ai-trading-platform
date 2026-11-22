@@ -38,7 +38,7 @@ from quant_os_core.ops.settings_store import SettingsError, SettingsStore, setti
 from quant_os_core.ops.state import StateStore
 
 MAX_BODY = 10_000
-MAX_DRAIN = 1_000_000  # largest unwanted body read and dropped before replying
+MAX_DRAIN = 65_536  # largest unwanted body read and dropped before replying (cheap to refuse)
 MAX_QUESTION = 1_000
 Ask = Callable[[str, str], dict[str, Any]]
 
@@ -91,19 +91,19 @@ def snapshot(store: StateStore) -> dict[str, Any]:
         drawdown.append(float(equity / peak - 1) if peak > 0 else 0.0)
     decisions = store.recent("decisions", 500)
     blocked = Counter(d["blocked_by"] for d in decisions if not d["approved"])
-    every_close = store.recent("closed_trades", 1_000_000)
-    closed = every_close[:200]
+    closed = store.recent("closed_trades", 200)
     wins = sum(1 for t in closed if Decimal(t["profit_ratio"]) > 0)
     ratios = [float(t["profit_ratio"]) for t in closed]
     # '' means the trade was closed before these columns existed: unknown, so skipped.
     cautious = [Decimal(t["cautious_profit_ratio"]) for t in closed if t["cautious_profit_ratio"]]
-    fees = sum((Decimal(t["fees"]) for t in every_close if t["fees"]), Decimal("0"))
+    fees, fees_known = store.total_fees()  # summed in SQLite: no full table load
     return {
         "metrics": analytics.metrics([(t.isoformat(), float(e)) for t, e in curve], ratios),
+        "shariah_mode": store.get_value("shariah_mode") or "halal",
         "cautious_mean_trade": float(sum(cautious) / len(cautious)) if cautious else None,
         "cautious_trades": len(cautious),
         "fees_paid": str(fees),
-        "fees_known_trades": sum(1 for t in every_close if t["fees"]),
+        "fees_known_trades": fees_known,
         "formulas": analytics.FORMULAS,
         "kill_switch": store.kill_switch_on(),
         "equity": [[t.isoformat(), float(e)] for t, e in curve],
@@ -563,13 +563,22 @@ def _year_of(query: Mapping[str, list[str]]) -> int | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Quant OS local dashboard")
-    parser.add_argument("--state", type=Path, default=Path("state/trading.db"))
+    parser.add_argument(
+        "--state", type=Path, default=None, help="state file (default: the config's, by mode)"
+    )
     parser.add_argument("--port", type=int, default=8780)
     parser.add_argument("--data", type=Path, default=Path("data/ohlc"), help="OHLC CSV folder")
     parser.add_argument(
         "--config", type=Path, default=None, help="paper config (fund financials, settings file)"
     )
     args = parser.parse_args(argv)
+    if args.state is None:  # follow the halal/conventional mode, so the kill switch reaches it
+        if args.config is not None:
+            from quant_os_core.ops.run_paper import resolved_state
+
+            args.state = resolved_state(args.config)
+        else:
+            args.state = Path("state/trading.db")
     token = os.environ.get("QUANT_OS_DASHBOARD_TOKEN", "")
     if len(token) < 16:
         print(

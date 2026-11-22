@@ -209,7 +209,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const N=v=>`<bdi class="n">${esc(v)}</bdi>`;
 const pct=x=>x==null?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null?"\\u2013":Number(x).toFixed(2);
 const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
-const EN={kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
+const EN={kpi_mode:"Mode",mode_halal:"Halal",mode_conventional:"Conventional (not halal)",kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
 let I={lang:"en",dir:"ltr",speech:"en-US",strings:{}};const t=(k,v)=>{let s=I.strings[k]??EN[k]??k;for(const n in v||{})s=s.split("{"+n+"}").join(v[n]);return s};
 const GATES=["plan","edge","sizing","cost_guard","shariah","protections","governor","council","risk"];
 const charts={};let last=null,FX=null,cur=store.get("qos.cur")||"PKR";
@@ -226,7 +226,7 @@ function state(s){last=s;
  $("mode").textContent=s.kill_switch?t("mode_kill"):t("mode_paper");
  const m=s.metrics||{};const eq=s.equity.length?s.equity[s.equity.length-1][1]:null;
  const tone=x=>x==null?"":x>=0?"pos":"neg";
- const k=[["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),tone(m.total_return)],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_cautious_mean",pct(s.cautious_mean_trade),tone(s.cautious_mean_trade),"tip_cautious"],["kpi_fees_paid",s.fees_paid==null?"\\u2013":money(Number(s.fees_paid)),""],["kpi_open_positions",String(s.positions.length),""]];
+ const conv=s.shariah_mode==="conventional";const k=[["kpi_mode",t(conv?"mode_conventional":"mode_halal"),conv?"neg":"pos"],["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),tone(m.total_return)],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_cautious_mean",pct(s.cautious_mean_trade),tone(s.cautious_mean_trade),"tip_cautious"],["kpi_fees_paid",s.fees_paid==null?"\\u2013":money(Number(s.fees_paid)),""],["kpi_open_positions",String(s.positions.length),""]];
  $("kpis").innerHTML=k.map(([l,v,c,tip])=>`<div class="kpi"${tip?` title="${esc(t(tip))}"`:""}><b class="${c}">${N(v)}</b><span>${esc(t(l))}</span>${tip?`<small class="tip">${esc(t(tip))}</small>`:""}</div>`).join("");
  const b=s.blocked_by||{};$("ladder").innerHTML=GATES.filter(g=>g in b||["shariah","risk","protections"].includes(g)).map(g=>`<div class="rung ${b[g]?"hit":""}"><strong>${N(b[g]||0)}</strong><small>${esc(t("gate_"+g))}</small></div>`).join("");
  if(LC&&s.equity.length>1){charts.eq=charts.eq||mk("eq");charts.dd=charts.dd||mk("dd");

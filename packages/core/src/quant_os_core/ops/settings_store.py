@@ -4,8 +4,12 @@ plus the hard limits shown as locked.
 Values are written, after validation, to a JSON file next to the paper config
 (``paper_core.json`` -> ``paper_core.settings.json``). The ranges only ever allow a setting to be
 as strict as the code's default or stricter where a hard limit applies (GUARDRAILS 8-12 and the
-Shariah thresholds), so a write here cannot loosen a hard limit. Locked settings are displayed
-but every attempt to change them is refused, and a hand-edited file that tries is ignored.
+Shariah thresholds), so a write here cannot loosen a hard limit. One recorded owner exception:
+``shariah_mode`` (owner decision 2026-11-23, GUARDRAILS "Conventional mode") switches the paper
+loop to a conventional, non-halal profile; it applies at the next start, and derivatives,
+margin, short selling and every risk limit stay enforced in both modes. Locked settings are
+displayed but every attempt to change them is refused, and a hand-edited file that tries is
+ignored.
 
 Defaults are read from the code that enforces them (``PlanPolicy``, ``CostModel``,
 ``halal_risk_limits``, ``ShariahProfile``...) so the panel cannot drift from the bot.
@@ -337,6 +341,17 @@ SETTINGS: tuple[Setting, ...] = (
         choices=("USD", "PKR", "SAR", "AED", "GBP", "EUR"),
     ),
     # ---- screening -------------------------------------------------------------------------
+    Setting(
+        "shariah_mode",
+        "screening",
+        "choice",
+        "halal",
+        "halal: every buy passes the Shariah gate's sector, AAOIFI ratio and token screens. "
+        "conventional: those screens are skipped and trades are NOT halal; futures, options, "
+        "margin and short selling stay blocked. Applies at the next start; refused while the "
+        "other mode holds positions. Each mode keeps its own state file.",
+        choices=("halal", "conventional"),
+    ),
     Setting(
         "screening_max_age_days",
         "screening",

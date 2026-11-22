@@ -58,6 +58,27 @@ Every ETF still needs fund-level `financials` for the AAOIFI screen, or R6 block
   >= 0.95, hit rate >= 50%, worst drawdown <= 20%, halal compliance >= 95%.
 - **Growth dial:** position cap 20%, the same as every dial (rule 10).
 
+### Conventional mode (owner decision, 23 Nov 2026)
+
+The owner asked for paper trading in both halal and non-halal form, switched in settings.
+`shariah_mode` (settings panel, `screening` group) chooses:
+
+- `halal` (default): every rule above applies, unchanged.
+- `conventional`: the bot is **not halal**. Buys skip rules 4 and 5 (the sector screen, the
+  AAOIFI ratio screen and the crypto token screen), so screening data is no longer required.
+  Rules 1-3 and 6-7 (spot only, no derivatives or leveraged tokens, no margin, interest or
+  financing, no short selling, no speculative forex, exits always allowed) and every risk rule
+  (8-13) stay enforced. This mode needs no scholar sign-off because it does not claim to be
+  halal; the halal mode's rules are not changed by it.
+
+Safeguards: the switch applies at the next start; the loop refuses to start in one mode while
+the other still holds positions or open orders, and refuses a switch unless the shared broker
+account is flat (no positions, no open orders); crypto still needs a token profile and
+leveraged or derivative tokens stay blocked; each mode keeps its own state file
+(`trading.db` / `trading.conventional.db`), so zakat, purification and the halal track record
+never mix with conventional trades; the dashboard shows the mode and a conventional start
+sends a warning alert. The local web terminal's paper API stays halal only.
+
 ## AI and automation
 
 14. Language models (local, Claude, ChatGPT) may explain, research, submit analyst reports and

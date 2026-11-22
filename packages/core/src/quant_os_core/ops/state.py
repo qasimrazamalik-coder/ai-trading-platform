@@ -285,6 +285,13 @@ class StateStore:
             for s, t, p, r in reversed(rows)
         ]
 
+    def total_fees(self) -> tuple[Decimal, int]:
+        """Fees over every closed trade that recorded them, and how many trades did."""
+
+        with self._db() as db:
+            rows = db.execute("SELECT fees FROM closed_trades WHERE fees != ''").fetchall()
+        return sum((Decimal(r[0]) for r in rows), Decimal("0")), len(rows)
+
     def closed_positions(self, limit: int = 500) -> list[ClosedTrade]:
         """Closed positions, oldest first: the parts of a position sold in pieces merged.
 

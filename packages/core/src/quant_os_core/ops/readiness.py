@@ -191,7 +191,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mark-resolved", metavar="NOTE", help="record that mismatches are fixed")
     args = parser.parse_args(argv)
     config: dict[str, Any] = json.loads(args.config.read_text("utf-8")) if args.config else {}
-    store = StateStore(args.state or Path(config.get("state", "state/trading.db")))
+    from quant_os_core.ops.run_paper import resolved_state
+
+    default = resolved_state(args.config) if args.config else Path("state/trading.db")
+    store = StateStore(args.state or default)
     if args.mark_resolved:
         mark_resolved(store, args.mark_resolved)
     core = (config.get("core") or {}).get("gate", "cost_guard") == "cost_guard"

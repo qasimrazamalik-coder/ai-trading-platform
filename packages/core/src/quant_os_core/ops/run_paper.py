@@ -122,11 +122,104 @@ def _signal(config: dict[str, Any], policy: PlanPolicy | None = None) -> Any:
     return NeuralConfidenceSignal(primary, model, min_probability=floor)
 
 
+MODES = ("halal", "conventional")
+
+
+def shariah_mode(config: dict[str, Any]) -> str:
+    mode = str(config.get("shariah_mode", "halal"))
+    if mode not in MODES:
+        raise ValueError(f"shariah_mode must be one of {MODES}")
+    return mode
+
+
+def state_path(config: dict[str, Any], mode: str | None = None) -> Path:
+    """The state file for a mode: conventional trades never share a file with halal ones,
+    so zakat, purification and the halal track record stay clean."""
+
+    base = Path(config.get("state", "state/trading.db"))
+    if (mode or shariah_mode(config)) == "conventional":
+        return base.with_name(f"{base.stem}.conventional{base.suffix}")
+    return base
+
+
+def _mode_marker(config: dict[str, Any]) -> Path:
+    """Which mode last traded this broker account (both modes share one account)."""
+
+    base = state_path(config, "halal")
+    return base.with_name(f"{base.stem}.mode")
+
+
+def check_account_owner(config: dict[str, Any], broker: Any) -> None:
+    """Fail closed on a mode switch: the broker account must be flat first.
+
+    The diversified core keeps its holdings only at the broker, so a state-file check cannot
+    see them. When the mode differs from the one that last traded the account (no record
+    means halal, the default), the account must hold no positions and no open orders.
+    """
+
+    mode = shariah_mode(config)
+    marker = _mode_marker(config)
+    previous = marker.read_text("utf-8").strip() if marker.exists() else "halal"
+    if previous != mode:
+        if broker is None:  # nothing to check against: fail closed
+            raise SystemExit(f"cannot switch from {previous} to {mode} mode: no broker to check")
+        account = broker.account()
+        working = broker.open_orders()
+        if account.positions or working:
+            held = sorted(p.instrument_id.symbol for p in account.positions)
+            raise SystemExit(
+                f"cannot switch from {previous} to {mode} mode: the broker account still "
+                f"holds {held or 'nothing'} and {len(working)} open order(s). Close them in "
+                f"{previous} mode first, or switch shariah_mode back."
+            )
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(mode, "utf-8")
+
+
+def resolved_state(config_path: Path) -> Path:
+    """The state file a paper config currently trades into, settings and mode applied."""
+
+    from quant_os_core.ops.settings_store import settings_path_for
+
+    raw = json.loads(config_path.read_text("utf-8"))
+    base = Path(raw.get("state", "state/trading.db"))
+    return state_path(apply_settings(raw, settings_path_for(config_path, base)))
+
+
+def check_mode_switch(config: dict[str, Any]) -> None:
+    """Refuse to start in one mode while the other still holds positions or open orders.
+
+    Both modes trade the same broker account, so the other mode's positions would look like
+    a mismatch here, and its orders like orphans. ``check_account_owner`` adds the broker-side
+    check that also covers the diversified core.
+    """
+
+    mode = shariah_mode(config)
+    other = state_path(config, "halal" if mode == "conventional" else "conventional")
+    if not other.exists():
+        return
+    previous = StateStore(other)
+    held = [s.position.plan.symbol for s in previous.open_positions()]
+    waiting = [p["symbol"] for p in previous.pending()]
+    if previous.get_value("core:pending") not in ("", "{}", "[]"):
+        waiting.append("core rebalance")
+    if held or waiting:
+        raise SystemExit(
+            f"cannot start in {mode} mode: the other mode still holds {held or 'nothing'} "
+            f"and has open orders for {waiting or 'nothing'} ({other}). Close them in that "
+            "mode first, or switch shariah_mode back."
+        )
+
+
 def _profile(config: dict[str, Any]) -> ShariahProfile:
     """Owner profile plus any funds the owner approved by name (``owner_approved_funds``).
 
     Each entry needs a symbol and an ``approved_on`` date, so the approval is on record.
+    ``"shariah_mode": "conventional"`` selects the owner's conventional (non-halal) profile.
     """
+
+    if shariah_mode(config) == "conventional":
+        return ShariahProfile.conventional()
 
     approved: set[str] = set()
     for entry in config.get("owner_approved_funds") or []:
@@ -170,6 +263,7 @@ def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
     values = SettingsStore(path).values()
     pct = Decimal("100")
     out = dict(config)
+    out["shariah_mode"] = values["shariah_mode"]
     out["dial"] = values["dial"]
     out["day_trading"] = bool(values["day_trading"])
     out["signal"] = values["signal"]
@@ -241,7 +335,7 @@ def _core_rebalancer(config: dict[str, Any], store: StateStore) -> CoreRebalance
         target_vol=_target_vol(core.get("target_vol")),
         band=Decimal(str(core.get("band", "0.02"))),
         min_notional=Decimal(str(core.get("min_notional", "1.00"))),
-        ledger=Ledger(Path(config.get("state", "state/trading.db"))),
+        ledger=Ledger(state_path(config)),
         invest_new_cash_immediately=bool(core.get("invest_new_cash_immediately", False)),
     )
 
@@ -253,7 +347,9 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
     ``"trade_plan"`` (each fund as a trend plan through the full entry pipeline).
     """
 
-    store = StateStore(Path(config.get("state", "state/trading.db")))
+    check_mode_switch(config)
+    store = StateStore(state_path(config))
+    store.set_value("shariah_mode", shariah_mode(config))
     core = config.get("core") or {}
     if config.get("strategy") == "core" and core.get("gate", "cost_guard") == "cost_guard":
         return _core_rebalancer(config, store), config
@@ -305,7 +401,7 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
             flatten_before_close=day,
         ),
         board=board,
-        ledger=Ledger(Path(config.get("state", "state/trading.db"))),
+        ledger=Ledger(state_path(config)),
         watchdogs=default_watchdogs(),
         # A stop order resting at Alpaca protects stock and ETF positions while the loop is
         # down; Alpaca has no plain stop for crypto. "broker_stops": false turns it off.
@@ -379,6 +475,14 @@ def main(argv: list[str] | None = None) -> int:
         raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
     )
     trader, config = build_trader(raw)
+    check_account_owner(config, getattr(trader, "broker", None))
+    if shariah_mode(config) == "conventional":
+        trader.alerts.send(
+            "warning",
+            "conventional mode",
+            "started in conventional mode: buys skip the Shariah screens and are NOT halal "
+            f"(state file {state_path(config)})",
+        )
     timeframe = str(config.get("timeframe", "1Day"))
     interval = int(config.get("interval_minutes", 1440))
     lookback = int(config.get("lookback_days", 150))
