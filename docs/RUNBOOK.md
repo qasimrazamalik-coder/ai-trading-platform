@@ -40,6 +40,8 @@ What is kept for learning:
   trade (net and cautious profit, planned prices, confidence) and equity snapshot;
 - `reports/paper/<date>.md` - the paper report saved by each run.
 
+Backtest on Alpaca's own data with `--alpaca-days 1500` (bars are saved to `data/alpaca`). `scripts/setup_schedule.ps1` also registers **QuantOS-WeeklyLearning** (Sundays 08:00): an Alpaca-data backtest at $50 and $100, then the core tuner with `--apply`.
+
 The weekly report compares paper fills with the plan and shows calibration; the core tuner
 (`python -m quant_os_core.ml.core_tuner --csv data/halal_prices.csv`) replays the core's
 settings and proposes a better one only through the promotion gate.

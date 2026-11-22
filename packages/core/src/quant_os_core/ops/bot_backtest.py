@@ -246,6 +246,42 @@ def load_history(symbols: Sequence[str], data: Path) -> dict[str, list[Bar]]:
     return out
 
 
+def load_alpaca_history(
+    universe: Sequence[Mapping[str, Any]], days: int, save_to: Path | None = None
+) -> dict[str, list[Bar]]:
+    """Daily bars from Alpaca market data (needs the paper keys in the environment).
+
+    Stocks and ETFs use the free IEX feed, adjusted for splits and dividends; crypto uses the
+    crypto endpoint. With ``save_to`` the bars are also written as CSVs (``data/ohlc`` format),
+    so the run can be repeated offline later.
+    """
+
+    from quant_os_core.market_data.free_sources import AlpacaBars, AlpacaCryptoBars
+
+    key, secret = os.environ.get("APCA_API_KEY_ID", ""), os.environ.get("APCA_API_SECRET_KEY", "")
+    if not key or not secret:
+        raise SystemExit("Alpaca keys are not set: run scripts/setup_alpaca.ps1 first")
+    end = datetime.now(UTC)
+    start, stop = (end - timedelta(days=days)).date().isoformat(), end.date().isoformat()
+    stocks, crypto = AlpacaBars(key, secret), AlpacaCryptoBars(key, secret)
+    out: dict[str, list[Bar]] = {}
+    for row in universe:
+        symbol = str(row["symbol"])
+        source = crypto if row.get("asset_class") == "crypto" else stocks
+        bars = source.bars(symbol, start, stop, "1Day")
+        if not bars:
+            continue
+        out[symbol] = bars
+        if save_to is not None:
+            save_to.mkdir(parents=True, exist_ok=True)
+            path = save_to / f"{symbol.replace('/', '-')}.csv"
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["time", "high", "low", "close"])
+                writer.writerows((b.time.isoformat(), b.high, b.low, b.close) for b in bars)
+    return out
+
+
 def save(result: BacktestResult, config_path: Path, out: Path, run_at: datetime) -> Path:
     """Write the run's files and append it to ``history.csv``; returns the summary path."""
 
@@ -291,6 +327,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--breakout", action="store_true", help="run the trade-plan loop instead of the core"
     )
+    parser.add_argument(
+        "--alpaca-days",
+        type=int,
+        help="use this many days of Alpaca daily bars (saved to data/alpaca) instead of --data",
+    )
     parser.add_argument("--slippage-bps", default="5")
     parser.add_argument("--fee-rate", default="0", help="per side; Alpaca stocks are 0")
     args = parser.parse_args(argv)
@@ -306,10 +347,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.signal:
         config["signal"] = args.signal
     symbols = [str(row["symbol"]) for row in config.get("universe") or []]
-    history = load_history(symbols, args.data)
+    if args.alpaca_days:
+        history = load_alpaca_history(
+            config.get("universe") or [], args.alpaca_days, Path("data/alpaca")
+        )
+        source = "Alpaca"
+    else:
+        history = load_history(symbols, args.data)
+        source = str(args.data)
     missing = sorted(set(symbols) - set(history))
     if missing:
-        print(f"no bars in {args.data} for {missing}; they are left out", file=sys.stderr)
+        print(f"no bars from {source} for {missing}; they are left out", file=sys.stderr)
     run_at = datetime.now(UTC)
     for raw_cash in args.cash:
         result = replay(

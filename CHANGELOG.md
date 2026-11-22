@@ -46,6 +46,10 @@
 - `scripts/setup_alpaca.ps1` saves Alpaca paper keys from hidden input as user environment
   variables after checking them (live keys refused); `scripts/run_backtest_and_paper.ps1`
   backtests at $50 and $100, runs paper trading and saves the paper report.
+- `bot_backtest --alpaca-days N` backtests on Alpaca daily bars (saved to `data/alpaca`), and
+  `setup_schedule.ps1` registers a Sunday learning task: an Alpaca-data backtest at $50 and
+  $100, then the core tuner with `--apply`, which changes the config only through its
+  promotion gate.
 
 ### Fixed
 

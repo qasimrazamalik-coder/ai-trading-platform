@@ -46,6 +46,10 @@ param(
     # Quarterly fund re-screen, local time HH:mm (first Sunday of Jan/Apr/Jul/Oct).
     [ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')]
     [string]$ScreenTime = "11:00",
+    # Weekly learning, Sunday, local time HH:mm: a backtest on fresh Alpaca data, then the core
+    # tuner, which changes the config only when a setting passes its promotion gate.
+    [ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')]
+    [string]$LearnTime = "08:00",
     # SEC requires a user agent with a name and an email for EDGAR requests.
     [string]$UserAgent = "",
     # ETF tickers to re-screen; default: every "etf" row of the config's universe.
@@ -61,7 +65,7 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $TaskPath = "\QuantOS\"
-$Names = @("QuantOS-CoreStep", "QuantOS-WeeklyReport", "QuantOS-FundScreen")
+$Names = @("QuantOS-CoreStep", "QuantOS-WeeklyReport", "QuantOS-FundScreen", "QuantOS-WeeklyLearning")
 
 if ($Remove) {
     foreach ($name in $Names) {
@@ -159,6 +163,25 @@ if (-not $UserAgent) {
         Write-Host "  (decoded: $guard)"
     }
 }
+
+# 4. Weekly learning on Sunday: backtest the bot at $50 and $100 on fresh Alpaca bars (saved
+#    to reports\backtests\history.csv), then let the core tuner replay its settings and switch
+#    only through the promotion gate (deflated Sharpe, PBO, 15% drawdown budget; mode kept).
+$state = (Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json).state
+if (-not $state) { $state = "state\trading.db" }
+function LitL([string]$Value) { return "'" + ($Value -replace "'", "''") + "'" }
+$learn = "& $(LitL $Python) -m quant_os_core.ops.bot_backtest --config $(LitL $ConfigPath) " +
+    "--cash 50 100 --alpaca-days 1500; " +
+    "& $(LitL $Python) -m quant_os_core.ml.core_tuner --csv data\halal_prices.csv " +
+    "--config $(LitL $ConfigPath) --state $(LitL $state) --report reports\core_tuner.md --apply; " +
+    "exit `$LASTEXITCODE"
+$learnEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($learn))
+New-QuantTask -Name $Names[3] `
+    -Description "Weekly learning: Alpaca-data backtest at 50/100 dollars, then the gated core tuner" `
+    -Trigger (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $LearnTime) `
+    -Execute "powershell.exe" `
+    -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $learnEncoded"
+Write-Host "  (decoded: $learn)"
 
 Write-Host ""
 Write-Host "Done. Check with: Get-ScheduledTask -TaskPath '$TaskPath'   Remove with: -Remove"
