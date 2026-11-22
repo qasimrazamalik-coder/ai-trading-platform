@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import sqlite3
 import threading
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -18,16 +19,17 @@ from quant_os_core.agents.pipeline import EntryPipeline
 from quant_os_core.agents.profit_engine import CostModel, RiskDial, dial_policy
 from quant_os_core.agents.simulator import ExitPolicy
 from quant_os_core.agents.trade_plan import PlanGovernor, TradePlan
-from quant_os_core.backtesting.models import OrderSide, OrderStatus
+from quant_os_core.backtesting.models import OrderSide, OrderStatus, OrderType
 from quant_os_core.execution.broker import PaperBroker
-from quant_os_core.execution.models import BrokerPosition
+from quant_os_core.execution.models import BrokerOrderState, BrokerPosition
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
 from quant_os_core.ml.champion import compare, run_gate
 from quant_os_core.ops.alerts import MultiSink, NtfySink, StoreSink, WebhookSink
 from quant_os_core.ops.alpaca_paper import AlpacaPaperBroker
 from quant_os_core.ops.dashboard import make_handler, snapshot
+from quant_os_core.ops.ledger import Ledger
 from quant_os_core.ops.orders import client_order_id, entry_order
-from quant_os_core.ops.paper_loop import PaperTrader, UniverseItem
+from quant_os_core.ops.paper_loop import PaperTrader, UniverseItem, trade_result
 from quant_os_core.ops.resilience import (
     BreakerOpenError,
     BreakerState,
@@ -383,7 +385,9 @@ def test_paper_loop_measures_profit_from_the_real_entry_fill(tmp_path: Path) -> 
     report = trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["99", "111"])})
     assert report.exits == ["BTC/USD"]
     trade = trader.store.closed_trades()[-1]
-    assert trade.profit_ratio == Decimal("111") / Decimal("99") - Decimal("1")
+    # Net of the crypto taker fee (0.25%) on both sides: the limit entry fills at once.
+    paid, received = Decimal("99") * Decimal("1.0025"), Decimal("111") * Decimal("0.9975")
+    assert trade.profit_ratio == received / paid - Decimal("1")
 
 
 def test_paper_loop_keeps_a_partial_fill_when_the_rest_times_out(tmp_path: Path) -> None:
@@ -470,6 +474,65 @@ def test_paper_loop_keeps_tracking_an_entry_whose_cancel_fails(tmp_path: Path) -
     assert not trader.store.pending() and not trader.store.open_positions()
 
 
+def test_a_sell_whose_submit_times_out_is_tracked_not_sent_twice(tmp_path: Path) -> None:
+    class TimeoutAfterPlacing(PaperBroker):
+        """Sells are queued at the broker, then the HTTP call times out."""
+
+        def submit(self, request):  # type: ignore[no-untyped-def]
+            if request.side is OrderSide.SELL:
+                queued = request.model_copy(
+                    update={"order_type": OrderType.LIMIT, "limit_price": Decimal("100000")}
+                )
+                super().submit(queued)
+                raise TimeoutError("read timed out")
+            return super().submit(request)
+
+    broker = TimeoutAfterPlacing(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    trader.store.set_kill_switch(True, "test")
+    first = trader.step(T0 + timedelta(minutes=5), {"BTC/USD": _bars(["100", "100"])})
+    assert any("exit failed" in i for i in first.issues)
+    trader.step(T0 + timedelta(minutes=10), {"BTC/USD": _bars(["100", "100", "100"])})
+    sells = [o for o in broker.open_orders() if o.client_order_id.startswith("qos-BTCUSD-sell")]
+    assert len(sells) == 1 and sells[0].client_order_id.endswith("-1")
+    assert trader.store.open_positions()  # nothing is booked until the sell fills
+
+
+def test_paper_loop_waits_for_an_asynchronous_cancel_to_finish(tmp_path: Path) -> None:
+    class AsyncCancelBroker(PaperBroker):
+        """Buys never fill; a cancel only acknowledges (Alpaca's pending_cancel) until ``done``."""
+
+        done = False
+
+        def submit(self, request):  # type: ignore[no-untyped-def]
+            if request.side is OrderSide.BUY:
+                request = request.model_copy(update={"limit_price": Decimal("1")})
+            return super().submit(request)
+
+        def cancel(self, client_order_id):  # type: ignore[no-untyped-def]
+            if not self.done:
+                return super().order(client_order_id)  # still PENDING
+            return super().cancel(client_order_id)
+
+    broker = AsyncCancelBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    trader.step(T0 + timedelta(minutes=31), {"BTC/USD": _bars(["100", "100"])})
+    assert len(trader.store.pending()) == 1  # cancel acknowledged, not done: keep tracking
+    broker.done = True
+    trader.step(T0 + timedelta(minutes=32), {"BTC/USD": _bars(["100", "100", "100"])})
+    assert not trader.store.pending()
+
+
 def test_paper_loop_records_the_broker_exit_price_when_the_fill_arrives_late(
     tmp_path: Path,
 ) -> None:
@@ -497,7 +560,143 @@ def test_paper_loop_records_the_broker_exit_price_when_the_fill_arrives_late(
     assert real_exit < Decimal("111")
     trade = trader.store.closed_trades()[-1]
     entry = broker.fills[0].price
-    assert trade.profit_ratio == real_exit / entry - Decimal("1")
+    assert trade.profit_ratio == (real_exit * Decimal("0.9975")) / (
+        entry * Decimal("1.0025")
+    ) - Decimal("1")
+
+
+class _PartialSellBroker(PaperBroker):
+    """The first sell fills half and keeps working; cancelling it keeps the half sold."""
+
+    def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+        super().__init__(**kwargs)
+        self.partial: dict[str, BrokerOrderState] = {}
+
+    def submit(self, request):  # type: ignore[no-untyped-def]
+        if request.side is not OrderSide.SELL or self.partial:
+            return super().submit(request)
+        half = super().submit(request.model_copy(update={"quantity": request.quantity / 2}))
+        state = half.model_copy(
+            update={
+                "status": OrderStatus.PARTIALLY_FILLED,
+                "submitted_quantity": request.quantity,
+                "filled_quantity": request.quantity / 2,
+            }
+        )
+        self.partial[request.client_order_id] = state
+        return state
+
+    def order(self, client_order_id):  # type: ignore[no-untyped-def]
+        return self.partial.get(client_order_id) or super().order(client_order_id)
+
+    def cancel(self, client_order_id):  # type: ignore[no-untyped-def]
+        state = self.partial[client_order_id].model_copy(update={"status": OrderStatus.CANCELLED})
+        self.partial[client_order_id] = state
+        return state
+
+
+def test_paper_loop_keeps_the_unsold_part_when_an_exit_fills_partly(tmp_path: Path) -> None:
+    broker = _PartialSellBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    trader.ledger = Ledger(tmp_path / "trading.db")
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    bought = trader.store.open_positions()[0].position.quantity
+    broker.update_mark(iid, Decimal("111"))
+    first = trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "111"])})
+    assert first.exits == [] and not first.unknown_state  # half sold, half still working
+    assert trader.store.open_positions()[0].position.quantity == bought
+    retry = trader.step(T0 + timedelta(hours=1, minutes=5), {"BTC/USD": _bars(["100", "111"])})
+    assert retry.exits == [] and not retry.unknown_state  # no second sell while one works
+    late = T0 + timedelta(hours=1, minutes=31)
+    second = trader.step(late, {"BTC/USD": _bars(["100", "111"])})
+    # The stale sell is cancelled with half sold; the take-profit fires again for the rest.
+    assert second.exits == ["BTC/USD", "BTC/USD"] and not second.unknown_state
+    assert any("exit partly filled" in i for i in second.issues)
+    assert not trader.store.open_positions() and not broker.account().positions
+    rows = trader.store.recent("closed_trades")
+    assert sum(Decimal(r["quantity"]) for r in rows) == bought
+    sells = [f for f in trader.ledger.fills("BTC/USD") if f.side == "sell"]
+    assert sum(f.quantity for f in sells) == bought and all(f.fee > 0 for f in sells)
+
+
+def test_paper_loop_keeps_the_position_when_an_exit_is_rejected(tmp_path: Path) -> None:
+    class RejectFirstSell(PaperBroker):
+        rejected = False
+
+        def submit(self, request):  # type: ignore[no-untyped-def]
+            if request.side is OrderSide.SELL and not self.rejected:
+                self.rejected = True
+                return BrokerOrderState(
+                    client_order_id=request.client_order_id,
+                    venue_order_id="rejected",
+                    instrument_id=request.instrument_id,
+                    status=OrderStatus.REJECTED,
+                    submitted_quantity=request.quantity,
+                    updated_at=T0,
+                )
+            return super().submit(request)
+
+    broker = RejectFirstSell(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    broker.update_mark(iid, Decimal("111"))
+    first = trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "111"])})
+    assert first.exits == [] and any("exit not filled" in i for i in first.issues)
+    assert trader.store.open_positions()  # nothing was sold, so nothing is booked
+    second = trader.step(T0 + timedelta(hours=2), {"BTC/USD": _bars(["100", "111", "111"])})
+    assert second.exits == ["BTC/USD"] and not trader.store.open_positions()
+
+
+def test_closed_trades_store_fees_and_a_cautious_profit(tmp_path: Path) -> None:
+    broker = PaperBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    broker.update_mark(iid, Decimal("111"))
+    trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "111"])})
+    row = trader.store.recent("closed_trades")[0]
+    gross = Decimal("111") / Decimal("100") - Decimal("1")
+    assert Decimal(row["cautious_profit_ratio"]) < Decimal(row["profit_ratio"]) < gross
+    assert Decimal(row["fees"]) > 0
+    assert (row["planned_entry"], row["planned_exit"], row["confidence"]) == ("100", "110", "0.6")
+
+
+def test_trade_result_without_costs_is_the_gross_move() -> None:
+    result = trade_result(Decimal("100"), Decimal("105"), Decimal("2"), None, maker_entry=True)
+    assert result.profit_ratio == result.cautious_profit_ratio == Decimal("0.05")
+    assert result.fees == 0
+
+
+def test_state_store_adds_new_closed_trade_columns_to_an_old_file(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    with db:
+        db.execute(
+            "CREATE TABLE closed_trades (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, "
+            "exit_time TEXT NOT NULL, profit_ratio TEXT NOT NULL, exit_reason TEXT NOT NULL, "
+            "quantity TEXT NOT NULL, entry_price TEXT NOT NULL, exit_price TEXT NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO closed_trades(symbol, exit_time, profit_ratio, exit_reason, quantity, "
+            "entry_price, exit_price) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("X", T0.isoformat(), "0.01", "take_profit", "1", "1", "1"),
+        )
+    db.close()
+    store = StateStore(path)
+    row = store.recent("closed_trades")[0]
+    assert row["cautious_profit_ratio"] == "" and row["confidence"] == ""
+    assert store.closed_trades()[0].profit_ratio == Decimal("0.01")
 
 
 def test_paper_loop_fails_closed_when_broker_is_down(tmp_path: Path) -> None:
@@ -585,6 +784,28 @@ def test_analyst_grading_weights_council_seats(tmp_path: Path) -> None:
     seat = BoardAnalyst(board, AnalystRole.TECHNICAL)
     assert seat.review(_plan("AAPL")).conviction == Decimal("0.2000")
     assert board.reliability("nobody", "technical") == 0.75
+
+
+def test_a_good_analyst_earns_full_weight_only_after_30_graded_calls(tmp_path: Path) -> None:
+    board = AgentBoard(tmp_path / "g.db")
+    entry = datetime.now(UTC)
+
+    def call(count: int, symbol: str) -> None:
+        for i in range(count):
+            board.submit_report(
+                symbol=symbol,
+                role=AnalystRole.TECHNICAL,
+                source="claude",
+                stance=Stance.BULLISH,
+                conviction=Decimal("0.8"),
+                rationale=f"trend intact, higher lows, call {i}",
+            )
+        board.grade_trade(symbol, entry + timedelta(seconds=1), Decimal("0.03"))
+
+    call(10, "AAPL")
+    assert board.reliability("claude", "technical") == 0.75  # ten wins are not a record yet
+    call(20, "MSFT")
+    assert board.reliability("claude", "technical") == 1.0
 
 
 # ---- PSX and the default signal ----

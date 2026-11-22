@@ -549,6 +549,8 @@ def record_fill_safely(
     side: str,
     quantity: Decimal,
     price: Decimal | None,
+    *,
+    fee: Decimal = ZERO,
 ) -> None:
     """Record a broker fill from a trading loop; a ledger problem is logged, never raised.
 
@@ -561,6 +563,6 @@ def record_fill_safely(
         log("warning", "ledger", f"fill not recorded: {side} {quantity} {symbol} @ {price}")
         return
     try:
-        ledger.record_fill(when, symbol, side, quantity, price, note="auto: broker fill")
+        ledger.record_fill(when, symbol, side, quantity, price, fee, note="auto: broker fill")
     except Exception as exc:
         log("warning", "ledger", f"fill not recorded: {side} {quantity} {symbol}: {exc!r}")

@@ -6,15 +6,22 @@ One ``step`` per bar (e.g. every 5 minutes for day trading, once a day for swing
 2. account snapshot through a circuit breaker; any failure -> no new entries (fail closed);
 3. reconcile stored positions with the broker; a mismatch -> no new entries, critical alert;
 4. pending entries: fills become positions, stale orders are cancelled;
-5. exits: the exit manager on the latest bar; exits are market sells;
+5. exits: working sells are settled (a partial fill keeps the rest of the position); then the
+   exit manager on the latest bar; exits are market sells, tracked until the broker fills them;
 6. entries: signal -> research tasks for the analyst board -> pipeline -> patient limit order;
 7. equity snapshot and a once-a-day summary alert.
+
+Each closed trade stores its profit net of fees (from the pipeline's ``CostModel``) and a
+cautious profit: both fills moved against the trade by the half-spread plus slippage, with
+taker fees on both sides. Paper venues fill a limit as soon as price touches it, with no
+queue, so judge a strategy on the cautious number.
 
 Works with the deterministic ``PaperBroker`` (offline tests) or ``AlpacaPaperBroker``.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -25,12 +32,14 @@ from quant_os_core.agents.board import AgentBoard, AnalystRole
 from quant_os_core.agents.day_trading import Market, flatten_time, settlement_time
 from quant_os_core.agents.exits import Bar, ExitManager, OpenPosition
 from quant_os_core.agents.pipeline import EntryPipeline
+from quant_os_core.agents.profit_engine import CostModel, VenueCost
 from quant_os_core.agents.simulator import ExitPolicy
 from quant_os_core.agents.trade_plan import TradePlan
-from quant_os_core.backtesting.models import OrderStatus
+from quant_os_core.backtesting.models import OrderSide, OrderStatus
+from quant_os_core.backtesting.slippage import BpsSlippageModel
 from quant_os_core.execution.broker import ExecutionBroker
 from quant_os_core.execution.models import AccountSnapshot, BrokerOrderState
-from quant_os_core.instruments import Instrument
+from quant_os_core.instruments import AssetClass, Instrument
 from quant_os_core.ops.alerts import AlertSink
 from quant_os_core.ops.ledger import Ledger, record_fill_safely
 from quant_os_core.ops.orders import entry_order, exit_order
@@ -47,8 +56,72 @@ DEFAULT_REVIEW_ROLES = (
 )
 
 
+_ZERO = Decimal("0")
+_ONE = Decimal("1")
+_BPS = Decimal("10000")
+_FINAL = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
+
+
 def _entry_fill_key(symbol: str) -> str:
     return f"entry_fill:{symbol}"
+
+
+def _exit_key(symbol: str) -> str:
+    """The working exit order for a symbol: JSON with its id, time, reason and trigger."""
+
+    return f"exit_order:{symbol}"
+
+
+def _exit_seq_key(symbol: str) -> str:
+    """How many sells were ever sent for a symbol; makes every exit order id unique."""
+
+    return f"exit_seq:{symbol}"
+
+
+@dataclass(frozen=True, slots=True)
+class TradeResult:
+    """Profit of one closed lot, as fractions of the money put in."""
+
+    profit_ratio: Decimal  # actual fills, net of fees on both sides
+    cautious_profit_ratio: Decimal  # fills moved by spread + slippage, taker fees both sides
+    fees: Decimal  # money
+
+
+def trade_result(
+    entry: Decimal,
+    exit_price: Decimal,
+    quantity: Decimal,
+    venue: VenueCost | None,
+    *,
+    maker_entry: bool,
+) -> TradeResult:
+    """Net and cautious profit of a long lot bought at ``entry`` and sold at ``exit_price``.
+
+    Entries are resting limits (maker fee when ``maker_entry``); exits are market sells (taker
+    fee). The cautious figure assumes neither fill got any help: both cross the spread, slip,
+    and pay the taker fee. Without a venue cost the fees and the cut are zero.
+    """
+
+    if venue is None:
+        gross = exit_price / entry - _ONE
+        return TradeResult(gross, gross, _ZERO)
+    entry_fee = venue.maker_fee if maker_entry else venue.taker_fee
+    paid = entry * (_ONE + entry_fee)
+    received = exit_price * (_ONE - venue.taker_fee)
+    cut = BpsSlippageModel(
+        fixed_bps=venue.slippage * _BPS, half_spread_bps=venue.half_spread * _BPS
+    )
+    worse_entry = cut.adjust(
+        reference_price=entry, side=OrderSide.BUY, quantity=quantity, bar_volume=_ZERO
+    )
+    worse_exit = cut.adjust(
+        reference_price=exit_price, side=OrderSide.SELL, quantity=quantity, bar_volume=_ZERO
+    )
+    cautious = (worse_exit * (_ONE - venue.taker_fee)) / (
+        worse_entry * (_ONE + venue.taker_fee)
+    ) - _ONE
+    fees = quantity * (entry * entry_fee + exit_price * venue.taker_fee)
+    return TradeResult(received / paid - _ONE, cautious, fees)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,23 +179,31 @@ class PaperTrader:
             report.unknown_state = True
             return None
 
+    @property
+    def _costs(self) -> CostModel:
+        return self.pipeline.cost_model or CostModel()
+
+    def _venue(self, asset: AssetClass) -> VenueCost | None:
+        return self._costs.costs.get(asset)
+
     def _reconcile(
         self,
         account: AccountSnapshot,
         report: StepReport,
-        partial_fills: Mapping[str, Decimal] | None = None,
+        in_flight: Mapping[str, Decimal] | None = None,
     ) -> set[str]:
         """Symbols whose quantity differs between the bot and the broker.
 
-        Shares already bought by an entry order that is still working (partially filled)
-        belong to the bot, so they count on its side of the comparison.
+        ``in_flight`` adjusts the bot's side for orders still working: shares already bought by
+        a partly filled entry count as held (positive), shares already sold by a partly filled
+        exit count as gone (negative).
         """
 
         broker_qty = {p.instrument_id.symbol: p.quantity for p in account.positions}
         mismatched: set[str] = set()
         stored = {s.position.plan.symbol: s.position.quantity for s in self.store.open_positions()}
-        for symbol, quantity in (partial_fills or {}).items():
-            stored[symbol] = stored.get(symbol, Decimal("0")) + quantity
+        for symbol, quantity in (in_flight or {}).items():
+            stored[symbol] = stored.get(symbol, _ZERO) + quantity
         for symbol in set(broker_qty) | set(stored):
             ours, theirs = stored.get(symbol, Decimal("0")), broker_qty.get(symbol, Decimal("0"))
             if abs(ours - theirs) > self.quantity_tolerance:
@@ -179,11 +260,24 @@ class PaperTrader:
         self.store.set_value(_entry_fill_key(plan.symbol), str(price))
         self.store.save_position(position, asset.value)
         report.fills.append(plan.symbol)
-        record_fill_safely(self.ledger, self.store.log, now, plan.symbol, "buy", quantity, price)
+        venue = self._venue(asset)
+        rate = _ZERO
+        if venue is not None:
+            rate = venue.taker_fee  # limits priced at the last trade usually fill at once
+        record_fill_safely(
+            self.ledger,
+            self.store.log,
+            now,
+            plan.symbol,
+            "buy",
+            quantity,
+            price,
+            fee=quantity * price * rate,
+        )
         self._alert("info", "filled", f"BUY {quantity} {plan.symbol} @ {price}", report)
 
-    def _cancel_entry(self, cid: str, report: StepReport) -> BrokerOrderState | None:
-        """Cancel a working entry. ``None`` means the cancel failed: keep the row, retry later."""
+    def _cancel_order(self, cid: str, report: StepReport) -> BrokerOrderState | None:
+        """Cancel a working order. ``None`` means the cancel failed: keep tracking, retry later."""
 
         try:
             return self.broker.cancel(cid)
@@ -213,12 +307,13 @@ class PaperTrader:
                     self._open(plan, state, now, report)
                 self.store.remove_pending(cid)
             elif now - item["submitted"] >= self.pending_timeout:
-                final = self._cancel_entry(cid, report)
-                if final is None:  # still working at the broker; count what it bought
-                    if state.filled_quantity > 0:
-                        working[plan.symbol] = working.get(plan.symbol, Decimal("0")) + (
-                            state.filled_quantity
-                        )
+                final = self._cancel_order(cid, report)
+                # Cancel failed, or the broker cancels asynchronously (Alpaca's pending_cancel):
+                # the order may still buy, so keep tracking it and count what it bought.
+                if final is None or final.status not in _FINAL:
+                    bought = (final or state).filled_quantity
+                    if bought > 0:
+                        working[plan.symbol] = working.get(plan.symbol, _ZERO) + bought
                     continue
                 if final.filled_quantity > 0:  # the shares already bought are ours
                     self._open(plan, final, now, report)
@@ -231,21 +326,47 @@ class PaperTrader:
         return working
 
     def _close(
-        self, position: OpenPosition, price: Decimal, trade: ClosedTrade, report: StepReport
+        self,
+        position: OpenPosition,
+        price: Decimal,
+        trade: ClosedTrade,
+        now: datetime,
+        report: StepReport,
     ) -> None:
-        item = self.universe.get(position.plan.symbol)
+        """Send a market sell for the whole position and track it until the broker fills it."""
+
+        symbol = position.plan.symbol
+        item = self.universe.get(symbol)
         if item is None:
-            self._alert("critical", "unknown symbol", position.plan.symbol, report)
+            self._alert("critical", "unknown symbol", symbol, report)
+            return
+        if self.store.get_value(_exit_key(symbol)):  # a sell is already working
             return
         request = exit_order(
-            position.plan.symbol, item.instrument.instrument_id, position.quantity, trade.exit_time
+            symbol, item.instrument.instrument_id, position.quantity, trade.exit_time
         )
+        # Every sell gets its own id: the minute-based id repeats when a later position exits on
+        # the same bar, and a broker would hand back the old, filled order for it.
+        seq = int(self.store.get_value(_exit_seq_key(symbol)) or 0) + 1
+        request = request.model_copy(update={"client_order_id": f"{request.client_order_id}-{seq}"})
+        pending = {
+            "cid": request.client_order_id,
+            "submitted": now.isoformat(),
+            "exit_time": trade.exit_time.isoformat(),
+            "reason": trade.exit_reason.value,
+            "trigger": str(price),
+        }
+        # Recorded before the submit: a submit that times out may still have placed the order,
+        # so the sell stays tracked and no second sell goes out. If the broker turns out to have
+        # no such order, the next step clears this and the exit fires again.
+        self.store.set_value(_exit_seq_key(symbol), str(seq))
+        self.store.set_value(_exit_key(symbol), json.dumps(pending))
         try:
             state = self.broker_breaker.call(lambda: self.broker.submit(request))
         except Exception as exc:
-            self._alert("critical", "exit failed", f"{position.plan.symbol}: {exc!r}", report)
+            self._alert("critical", "exit failed", f"{symbol}: {exc!r}; tracking it", report)
             return
-        if state.average_fill_price is None:  # market order not reported filled yet
+        if state.status not in _FINAL:  # a market order not reported filled yet: look once more
             try:
                 later = self.broker_breaker.call(
                     partial(self.broker.order, request.client_order_id)
@@ -253,39 +374,153 @@ class PaperTrader:
             except Exception as exc:
                 self.store.log("warning", "loop", f"exit fill lookup failed: {exc!r}")
                 later = None
-            if later is not None and later.average_fill_price is not None:
+            if later is not None:
                 state = later
+        self._settle_exit(position, item, pending, state, now, report)
+
+    def _refresh_exits(self, now: datetime, report: StepReport) -> dict[str, Decimal]:
+        """Settle working sells; returns quantities already sold by sells still working."""
+
+        sold: dict[str, Decimal] = {}
+        for stored in self.store.open_positions():
+            symbol = stored.position.plan.symbol
+            raw = self.store.get_value(_exit_key(symbol))
+            if not raw:
+                continue
+            item = self.universe.get(symbol)
+            if item is None:
+                self._alert("critical", "unknown symbol", symbol, report)
+                continue
+            pending = json.loads(raw)
+            try:
+                state = self.broker_breaker.call(partial(self.broker.order, pending["cid"]))
+            except Exception as exc:
+                self._alert("warning", "order lookup failed", f"{pending['cid']}: {exc!r}", report)
+                continue
+            if state is None:  # the broker has no such order: nothing was sold
+                self.store.set_value(_exit_key(symbol), "")
+                self._alert("warning", "exit order unknown", f"{symbol}: {pending['cid']}", report)
+                continue
+            working = self._settle_exit(stored.position, item, pending, state, now, report)
+            if working > 0:
+                sold[symbol] = working
+        return sold
+
+    def _settle_exit(
+        self,
+        position: OpenPosition,
+        item: UniverseItem,
+        pending: Mapping[str, str],
+        state: BrokerOrderState,
+        now: datetime,
+        report: StepReport,
+    ) -> Decimal:
+        """Book what a sell has filled. Returns the quantity sold by a sell still working.
+
+        The working-exit key is cleared before the sale is booked: a crash in between leaves a
+        position larger than the broker's, which the next reconcile reports, rather than
+        booking the same sale twice.
+        """
+
+        symbol = position.plan.symbol
+        if state.status is OrderStatus.FILLED:
+            self.store.set_value(_exit_key(symbol), "")
+            sold = min(state.filled_quantity, position.quantity) or position.quantity
+            self._finish_exit(position, item, pending, sold, state, report)
+            return _ZERO
+        if state.status in {OrderStatus.CANCELLED, OrderStatus.REJECTED}:
+            self.store.set_value(_exit_key(symbol), "")
+            if state.filled_quantity > 0:
+                sold = min(state.filled_quantity, position.quantity)
+                self._finish_exit(position, item, pending, sold, state, report)
+                if self.store.get_value(_entry_fill_key(symbol)):  # some shares are still held
+                    self._alert(
+                        "warning",
+                        "exit partly filled",
+                        f"{symbol}: sold {sold}, kept {position.quantity}; it exits again on "
+                        "the next signal",
+                        report,
+                    )
             else:
-                self.store.log(
-                    "warning",
-                    "loop",
-                    f"exit fill price for {position.plan.symbol} unknown; using {price}",
+                self._alert(
+                    "critical",
+                    "exit not filled",
+                    f"{symbol}: sell {state.status.value}; position kept, exit retried",
+                    report,
                 )
-        fill = state.average_fill_price or price
+            return _ZERO
+        if now - datetime.fromisoformat(pending["submitted"]) >= self.pending_timeout:
+            final = self._cancel_order(pending["cid"], report)
+            if final is not None and final.status in _FINAL:
+                return self._settle_exit(position, item, pending, final, now, report)
+            return (final or state).filled_quantity
+        return state.filled_quantity
+
+    def _finish_exit(
+        self,
+        position: OpenPosition,
+        item: UniverseItem,
+        pending: Mapping[str, str],
+        quantity: Decimal,
+        state: BrokerOrderState,
+        report: StepReport,
+    ) -> None:
+        """Record a filled sell of ``quantity``; the rest of the position, if any, stays open."""
+
+        symbol = position.plan.symbol
+        trigger = Decimal(pending["trigger"])
+        when = datetime.fromisoformat(pending.get("exit_time") or pending["submitted"])
+        reason = ExitReason(pending["reason"])
+        fill = state.average_fill_price
+        if fill is None:
+            self.store.log(
+                "warning", "loop", f"exit fill price for {symbol} unknown; using {trigger}"
+            )
+            fill = trigger
+        asset = item.instrument.asset_class
+        venue = self._venue(asset)
+        key = _entry_fill_key(symbol)
+        entry = Decimal(self.store.get_value(key) or position.plan.entry_price)
+        result = trade_result(entry, fill, quantity, venue, maker_entry=False)
         record_fill_safely(
             self.ledger,
             self.store.log,
-            trade.exit_time,
-            position.plan.symbol,
+            when,
+            symbol,
             "sell",
-            position.quantity,
+            quantity,
             fill,
+            fee=quantity * fill * venue.taker_fee if venue is not None else _ZERO,
         )
-        key = _entry_fill_key(position.plan.symbol)
-        entry = Decimal(self.store.get_value(key) or position.plan.entry_price)
-        profit = fill / entry - Decimal("1")
-        closed = ClosedTrade(trade.symbol, trade.exit_time, profit, trade.exit_reason)
-        self.store.record_close(closed, position.quantity, entry, fill)
-        self.store.remove_position(position.plan.symbol)
-        self.store.set_value(key, "")
-        if self.board is not None:  # grade the analysts who called this trade
-            self.board.grade_trade(position.plan.symbol, position.entry_time, profit)
-        report.exits.append(position.plan.symbol)
+        # A position sold in parts writes one row per part. The protections then count it more
+        # than once (stricter, never looser); calibration counts each part too.
+        closed = ClosedTrade(symbol, when, result.profit_ratio, reason)
+        self.store.record_close(
+            closed,
+            quantity,
+            entry,
+            fill,
+            cautious_profit_ratio=result.cautious_profit_ratio,
+            fees=result.fees,
+            planned_entry=position.plan.entry_price,
+            planned_exit=trigger,
+            confidence=position.plan.confidence,
+        )
+        remaining = position.quantity - quantity
+        if remaining > self.quantity_tolerance:
+            position.quantity = remaining
+            self.store.save_position(position, asset.value)
+        else:
+            self.store.remove_position(symbol)
+            self.store.set_value(key, "")
+            if self.board is not None:  # grade the analysts who called this trade
+                self.board.grade_trade(symbol, position.entry_time, result.profit_ratio)
+        report.exits.append(symbol)
         self._alert(
-            "info" if profit >= 0 else "warning",
+            "info" if result.profit_ratio >= 0 else "warning",
             "closed",
-            f"SELL {position.quantity} {trade.symbol} @ {fill} ({profit:+.2%}, "
-            f"{trade.exit_reason.value})",
+            f"SELL {quantity} {symbol} @ {fill} ({result.profit_ratio:+.2%} after fees, "
+            f"cautious {result.cautious_profit_ratio:+.2%}, {reason.value})",
             report,
         )
 
@@ -296,7 +531,7 @@ class PaperTrader:
             report.killed = True
             for item in self.store.pending():
                 cid = item["client_order_id"]
-                final = self._cancel_entry(cid, report)
+                final = self._cancel_order(cid, report)
                 if final is None:  # retried on the next step; drop it only if the broker has none
                     try:
                         if self.broker.order(cid) is None:
@@ -304,24 +539,34 @@ class PaperTrader:
                     except Exception as exc:
                         self._alert("warning", "order lookup failed", f"{cid}: {exc!r}", report)
                     continue
+                if final.status not in _FINAL:  # cancel still in progress: check next step
+                    continue
                 if final.filled_quantity > 0:  # the part already bought is flattened below
                     self._open(item["plan"], final, now, report)
                 self.store.remove_pending(cid)
             if self.flatten_on_kill:
+                self._refresh_exits(now, report)
                 for stored in self.store.open_positions():
                     series = bars.get(stored.position.plan.symbol) or ()
                     price = series[-1].close if series else stored.position.plan.entry_price
                     trade = ClosedTrade(
                         stored.position.plan.symbol, now, Decimal("0"), ExitReason.SIGNAL
                     )
-                    self._close(stored.position, price, trade, report)
+                    self._close(stored.position, price, trade, now, report)
             return report
 
         account = self._account(report)
         if account is None:
             return report
-        working = self._refresh_pending(now, report)
-        mismatched = self._reconcile(account, report, working)
+        in_flight = self._refresh_pending(now, report)
+        for symbol, sold in self._refresh_exits(now, report).items():
+            in_flight[symbol] = in_flight.get(symbol, _ZERO) - sold
+        # Compare with a snapshot taken after the order lookups: an order that filled in between
+        # would otherwise look like a mismatch for one step.
+        account = self._account(report)
+        if account is None:
+            return report
+        mismatched = self._reconcile(account, report, in_flight)
         healthy = not mismatched
 
         for stored in self.store.open_positions():
@@ -333,7 +578,7 @@ class PaperTrader:
             event = self._exits.on_bar(position, series[-1], closes)
             # Exits still run for positions the broker agrees on: a known stop must fire.
             if event is not None and position.plan.symbol not in mismatched:
-                self._close(position, event.price, event.trade, report)
+                self._close(position, event.price, event.trade, now, report)
             else:
                 self.store.save_position(position, stored.asset_class)  # persist trailed stop
 

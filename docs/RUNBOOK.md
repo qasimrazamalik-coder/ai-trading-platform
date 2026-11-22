@@ -89,6 +89,27 @@ Every closed trade grades the analysts who called it; council weights follow the
 
 Back up `state/` daily (copy the folder while the loop is stopped, or use `sqlite3 .backup`).
 
+### 5b. First week on Alpaca paper: check partial fills
+
+The built-in `PaperBroker` never fills an order in parts, so the partial-fill code only runs
+against Alpaca. During the first week:
+
+1. In the Alpaca dashboard, filter orders by status `partially_filled` and `canceled`. For each
+   canceled order with a non-zero filled quantity, find the matching row in the dashboard's
+   positions or closed trades: the filled shares must be there, not lost.
+2. In `events`, look for `exit partly filled`, `exit not filled` and `cancel failed`. Each one
+   should be followed by a later `closed` or `filled` event for the same symbol.
+3. Confirm a cancel reports the shares already filled: place a small limit buy far from the
+   price by hand, let part of it fill if you can, cancel it, and check that Alpaca's order shows
+   `filled_qty` above zero. The bot reads that field.
+4. Any `position mismatch` alert in this week is a bug report: note the symbol, both quantities
+   and the order ids, then stop the loop before fixing the record.
+
+The weekly report also shows how far fills landed from the planned prices and the profit after
+fees next to a cautious profit (spread and slippage taken off both fills). Judge the strategy on
+the cautious figure; a round trip more than 20 bp worse than planned means the cost model in
+`profit_engine.DEFAULT_COSTS` is too kind.
+
 ## 6. Train the neural confidence model
 
 ```bash

@@ -8,6 +8,7 @@ import pytest
 from quant_os_core.ops.core_loop import TARGETS_KEY, WEIGHTS_KEY
 from quant_os_core.ops.report import build_report, main, screening_warnings, send_report
 from quant_os_core.ops.state import StateStore
+from quant_os_core.risk_engine import ClosedTrade, ExitReason
 
 NOW = datetime(2026, 11, 22, 12, tzinfo=UTC)
 
@@ -96,3 +97,36 @@ def test_report_cli_dry_run_prints_without_sending(
     config.write_text(json.dumps(_config() | {"state": str(tmp_path / "s.db")}), "utf-8")
     assert main(["--config", str(config), "--dry-run"]) == 0
     assert "Week to" in capsys.readouterr().out
+
+
+def _close(store: StateStore, days_ago: int, profit: str, conf: str, entry: str, out: str) -> None:
+    store.record_close(
+        ClosedTrade("SPUS", NOW - timedelta(days=days_ago), Decimal(profit), ExitReason.SIGNAL),
+        Decimal("1"),
+        Decimal(entry),
+        Decimal(out),
+        cautious_profit_ratio=Decimal(profit) - Decimal("0.001"),
+        fees=Decimal("0.05"),
+        planned_entry=Decimal("100"),
+        planned_exit=Decimal("110"),
+        confidence=Decimal(conf),
+    )
+
+
+def test_report_compares_fills_with_the_plan_and_bands_confidence(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    # Five trades this week, each paying 15 bp over plan and selling 10 bp under it.
+    for day in range(5):
+        _close(store, day + 1, "0.02", "0.65", "100.15", "109.89")
+    _close(store, 30, "-0.01", "0.55", "100", "110")  # older: calibration only
+    report = build_report(store, {"universe": []}, now=NOW)
+    assert report.slippage_trades == 5
+    assert report.entry_slippage_bps == pytest.approx(Decimal("15"))
+    assert report.exit_slippage_bps == pytest.approx(Decimal("10"))
+    assert any("25.0 bp worse per round trip" in w for w in report.warnings)
+    assert report.mean_profit == Decimal("0.02")
+    assert report.mean_cautious_profit == Decimal("0.019")
+    bands = {b.label: (b.trades, b.hit_rate) for b in report.calibration}
+    assert bands == {"0.50-0.60": (1, Decimal(0)), "0.60-0.70": (5, Decimal(1))}
+    text = report.text()
+    assert "cautious" in text and "read as noise" in text and "Fills vs plan" in text

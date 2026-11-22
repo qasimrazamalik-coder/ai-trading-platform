@@ -37,6 +37,19 @@
   already bought as a position (and the kill switch flattens them); shares bought by a still
   working entry no longer trigger a false position mismatch; an exit whose market fill is
   reported late is looked up once more so the broker's real exit price is recorded.
+- Paper loop exits are tracked until the broker fills them: a sell that fills in part books only
+  the shares sold and keeps the rest open; a rejected sell books nothing and is retried with a
+  new order id; an asynchronous cancel (Alpaca's `pending_cancel`) is followed until it is
+  final.
+- Trade profit is now net of fees from the pipeline's cost model (taker fee on both sides: entry
+  limits are priced at the last trade and usually fill at once), and fees are written to the
+  ledger. Every sell is recorded before it is sent and gets a unique order id, so a submit that
+  times out cannot lead to a second sell. Each closed trade also
+  stores a cautious profit (spread plus slippage taken off both fills, taker fees on both
+  sides), the planned entry and exit prices and the plan's confidence.
+- The weekly report shows profit after fees next to the cautious profit, how far fills landed
+  from the planned prices (warning above 20 bp per round trip), and the hit rate by confidence
+  band. An analyst's weight can rise above neutral only after 30 graded calls.
 
 ## 1.0.0 — 2026-09-14
 

@@ -214,11 +214,15 @@ class AgentBoard:
                 )
         return len(rows)
 
-    def reliability(self, source: str, role: str, min_samples: int = 10) -> float:
+    def reliability(
+        self, source: str, role: str, min_samples: int = 10, full_weight_samples: int = 30
+    ) -> float:
         """Weight in [0.25, 1.0] from the hit rate; 0.75 until there are enough graded calls.
 
         A coin-flip analyst (50% hits) gets 0.5; 75%+ gets the full 1.0; a reliably wrong one
-        is cut to 0.25. Weights only scale conviction down, never up.
+        is cut to 0.25. Weights only scale conviction down, never up. From ``min_samples``
+        graded calls a poor record lowers the weight, but a good one cannot lift it above
+        0.75 until ``full_weight_samples``: ten lucky calls are not a track record.
         """
 
         with self._db() as db:
@@ -230,7 +234,8 @@ class AgentBoard:
         if total < min_samples:
             return 0.75
         hit_rate = hits / total
-        return max(0.25, min(1.0, 0.5 + (hit_rate - 0.5) * 2))
+        weight = max(0.25, min(1.0, 0.5 + (hit_rate - 0.5) * 2))
+        return weight if total >= full_weight_samples else min(weight, 0.75)
 
     def leaderboard(self) -> list[dict[str, Any]]:
         with self._db() as db:

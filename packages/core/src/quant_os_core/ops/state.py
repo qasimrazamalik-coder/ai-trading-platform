@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS models (
     status TEXT NOT NULL, metrics TEXT NOT NULL, note TEXT NOT NULL
 );
 """
+# Columns added after the first release; old state files gain them on open ('' = unknown).
+_CLOSED_TRADE_EXTRAS = (
+    "cautious_profit_ratio",  # after a spread-plus-slippage cut and taker fees on both sides
+    "fees",  # money paid in fees on both sides
+    "planned_entry",  # the plan's entry price (what the simulator would have filled)
+    "planned_exit",  # the price that triggered the exit
+    "confidence",  # the plan's confidence, for calibration
+)
 
 
 def _iso(when: datetime) -> str:
@@ -77,6 +85,16 @@ class StateStore:
         with self._db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(closed_trades)")}
+            for name in _CLOSED_TRADE_EXTRAS:
+                if name not in columns:
+                    try:
+                        db.execute(
+                            f"ALTER TABLE closed_trades ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
+                        )
+                    except sqlite3.OperationalError as exc:  # another process added it first
+                        if "duplicate column" not in str(exc):
+                            raise
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -209,12 +227,26 @@ class StateStore:
 
     # ---- history ---------------------------------------------------------------------------
     def record_close(
-        self, trade: ClosedTrade, quantity: Decimal, entry_price: Decimal, exit_price: Decimal
+        self,
+        trade: ClosedTrade,
+        quantity: Decimal,
+        entry_price: Decimal,
+        exit_price: Decimal,
+        *,
+        cautious_profit_ratio: Decimal | None = None,
+        fees: Decimal | None = None,
+        planned_entry: Decimal | None = None,
+        planned_exit: Decimal | None = None,
+        confidence: Decimal | None = None,
     ) -> None:
+        def text(value: Decimal | None) -> str:
+            return "" if value is None else str(value)
+
         with self._db() as db:
             db.execute(
                 "INSERT INTO closed_trades(symbol, exit_time, profit_ratio, exit_reason, "
-                "quantity, entry_price, exit_price) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "quantity, entry_price, exit_price, cautious_profit_ratio, fees, planned_entry, "
+                "planned_exit, confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     trade.symbol,
                     _iso(trade.exit_time),
@@ -223,6 +255,11 @@ class StateStore:
                     str(quantity),
                     str(entry_price),
                     str(exit_price),
+                    text(cautious_profit_ratio),
+                    text(fees),
+                    text(planned_entry),
+                    text(planned_exit),
+                    text(confidence),
                 ),
             )
 

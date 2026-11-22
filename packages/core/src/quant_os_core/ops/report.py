@@ -4,7 +4,10 @@
     python -m quant_os_core.ops.report --config paper_core.json --dry-run  # print only
 
 Reads the state store only (no broker or market-data calls): equity change over 7 and 30
-days, worst drawdown, orders approved and blocked (with blocked-by counts), the core's drift
+days, worst drawdown, orders approved and blocked (with blocked-by counts), the week's profit
+after fees next to the cautious profit, how far paper fills landed from the planned prices the
+simulator assumes (a round trip worse than ``SLIPPAGE_ALERT_BPS`` means the cost model is too
+kind), the hit rate by confidence band (calibration), the core's drift
 from its last target weights when the core loop stored them, and a warning when a fund's
 ``financials_source`` date in the config is older than 120 days (re-run the fund screen).
 Alerts go through ntfy, webhooks or the state log (``QUANT_OS_NTFY_TOPIC``,
@@ -22,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +34,19 @@ from quant_os_core.ops.core_loop import TARGETS_KEY, WEIGHTS_KEY
 from quant_os_core.ops.state import StateStore
 
 SCREEN_MAX_AGE_DAYS = 120
+SLIPPAGE_ALERT_BPS = Decimal(20)  # round-trip gap between paper fills and planned prices
+MIN_SLIPPAGE_TRADES = 5  # fewer trades than this say nothing about the cost model
+CALIBRATION_TRADES = 30  # graded trades before confidence bands (or analysts) mean much
+CONFIDENCE_BANDS = (Decimal("0.5"), Decimal("0.6"), Decimal("0.7"))  # band edges
 _DATE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationBand:
+    label: str  # e.g. "0.60-0.70"
+    trades: int
+    hit_rate: Decimal  # share of trades that made money after fees
+    mean_confidence: Decimal
 
 
 @dataclass(slots=True)
@@ -45,6 +61,13 @@ class WeeklyReport:
     blocked: Counter[str] = field(default_factory=Counter)
     closed_trades: int = 0
     drift: dict[str, Decimal] = field(default_factory=dict)  # weight - target
+    mean_profit: Decimal | None = None  # this week's trades, after fees
+    mean_cautious_profit: Decimal | None = None  # same trades after spread + slippage
+    entry_slippage_bps: Decimal | None = None  # mean; positive = filled worse than planned
+    exit_slippage_bps: Decimal | None = None
+    slippage_trades: int = 0
+    calibration: list[CalibrationBand] = field(default_factory=list)
+    graded_trades: int = 0  # all closed trades with a stored confidence
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -67,6 +90,31 @@ class WeeklyReport:
         if self.blocked:
             lines.append(
                 "Blocked by: " + ", ".join(f"{k} {v}" for k, v in self.blocked.most_common())
+            )
+        if self.mean_profit is not None and self.mean_cautious_profit is not None:
+            lines.append(
+                f"Mean trade this week: {self.mean_profit:+.2%} after fees, "
+                f"{self.mean_cautious_profit:+.2%} cautious (judge the strategy on this one)"
+            )
+        if self.entry_slippage_bps is not None and self.exit_slippage_bps is not None:
+            lines.append(
+                f"Fills vs plan ({self.slippage_trades} trades): entry "
+                f"{self.entry_slippage_bps:+.1f} bp, exit {self.exit_slippage_bps:+.1f} bp "
+                "(positive = worse than the simulator assumes)"
+            )
+        if self.calibration:
+            lines.append(
+                f"Calibration ({self.graded_trades} graded trades"
+                + (
+                    f"; under {CALIBRATION_TRADES}, read as noise"
+                    if self.graded_trades < CALIBRATION_TRADES
+                    else ""
+                )
+                + "): "
+                + ", ".join(
+                    f"{b.label} {b.hit_rate:.0%} hit of {b.trades} (said {b.mean_confidence:.0%})"
+                    for b in self.calibration
+                )
             )
         if self.drift:
             lines.append(
@@ -95,6 +143,48 @@ def _drawdown(values: Sequence[Decimal]) -> Decimal:
 
 def _change(now_value: Decimal, then: Decimal | None) -> Decimal | None:
     return None if then is None or then <= 0 else now_value / then - 1
+
+
+def _decimal(raw: object) -> Decimal | None:
+    try:
+        value = Decimal(str(raw))
+    except ArithmeticError:
+        return None
+    return value if value.is_finite() else None
+
+
+def _band(confidence: Decimal) -> str:
+    edges = (Decimal(0), *CONFIDENCE_BANDS, Decimal(1))
+    low, high = edges[-2], edges[-1]  # the top band also holds a confidence of exactly 1
+    for lower, upper in pairwise(edges):
+        if confidence < upper:
+            low, high = lower, upper
+            break
+    return f"{low:.2f}-{high:.2f}"
+
+
+def calibration_bands(rows: Sequence[Mapping[str, Any]]) -> list[CalibrationBand]:
+    """Hit rate by stated confidence: a well-calibrated 0.6 wins about 60% of the time.
+
+    Rows are ``closed_trades`` rows; trades stored before confidence was recorded are skipped.
+    A position sold in parts counts once per part.
+    """
+
+    groups: dict[str, list[tuple[Decimal, bool]]] = {}
+    for row in rows:
+        confidence, profit = _decimal(row.get("confidence")), _decimal(row.get("profit_ratio"))
+        if confidence is None or profit is None:
+            continue
+        groups.setdefault(_band(confidence), []).append((confidence, profit > 0))
+    return [
+        CalibrationBand(
+            label,
+            len(items),
+            Decimal(sum(1 for _, won in items if won)) / len(items),
+            sum((c for c, _ in items), Decimal(0)) / len(items),
+        )
+        for label, items in sorted(groups.items())
+    ]
 
 
 def screening_warnings(config: Mapping[str, Any], today: date) -> list[str]:
@@ -148,6 +238,7 @@ def build_report(
     report.closed_trades = sum(
         1 for t in store.closed_trades(100_000) if week_ago <= t.exit_time <= now
     )
+    _execution_quality(report, store.recent("closed_trades", 100_000), week_ago, now)
     targets_raw, weights_raw = store.get_value(TARGETS_KEY), store.get_value(WEIGHTS_KEY)
     if targets_raw:
         targets = {s: Decimal(w) for s, w in json.loads(targets_raw).items()}
@@ -157,6 +248,50 @@ def build_report(
     if store.kill_switch_on():
         report.warnings.append("kill switch is ON: no new trades")
     return report
+
+
+def _execution_quality(
+    report: WeeklyReport, rows: Sequence[Mapping[str, Any]], since: datetime, now: datetime
+) -> None:
+    """Profit after fees vs cautious, fill slippage vs plan, and calibration bands."""
+
+    week = [r for r in rows if since <= datetime.fromisoformat(r["exit_time"]) <= now]
+    pairs = [
+        (net, cautious)
+        for r in week
+        if (net := _decimal(r.get("profit_ratio"))) is not None
+        and (cautious := _decimal(r.get("cautious_profit_ratio"))) is not None
+    ]
+    if pairs:
+        report.mean_profit = sum((n for n, _ in pairs), Decimal(0)) / len(pairs)
+        report.mean_cautious_profit = sum((c for _, c in pairs), Decimal(0)) / len(pairs)
+    entries, exits = [], []
+    for r in week:
+        planned_in, filled_in = _decimal(r.get("planned_entry")), _decimal(r.get("entry_price"))
+        planned_out, filled_out = _decimal(r.get("planned_exit")), _decimal(r.get("exit_price"))
+        if not (planned_in and filled_in and planned_out and filled_out):
+            continue
+        entries.append((filled_in / planned_in - 1) * 10_000)  # paid more than planned: worse
+        exits.append((1 - filled_out / planned_out) * 10_000)  # got less than planned: worse
+    if entries:
+        report.slippage_trades = len(entries)
+        report.entry_slippage_bps = sum(entries, Decimal(0)) / len(entries)
+        report.exit_slippage_bps = sum(exits, Decimal(0)) / len(exits)
+        gap = report.entry_slippage_bps + report.exit_slippage_bps
+        if len(entries) >= MIN_SLIPPAGE_TRADES and gap > SLIPPAGE_ALERT_BPS:
+            report.warnings.append(
+                f"paper fills were {gap:.1f} bp worse per round trip than planned (over "
+                f"{SLIPPAGE_ALERT_BPS} bp): raise the spread and slippage in the cost model"
+            )
+    report.calibration = calibration_bands(rows)
+    report.graded_trades = sum(b.trades for b in report.calibration)
+    if report.graded_trades >= CALIBRATION_TRADES:
+        for band in report.calibration:
+            if band.trades >= 10 and band.hit_rate < band.mean_confidence - Decimal("0.15"):
+                report.warnings.append(
+                    f"confidence band {band.label} wins {band.hit_rate:.0%} but claims "
+                    f"{band.mean_confidence:.0%}: the confidence layer is over-confident"
+                )
 
 
 def send_report(report: WeeklyReport, sink: AlertSink) -> None:
