@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -194,6 +195,22 @@ def _alerts(config: dict[str, Any], store: StateStore) -> AlertSink:
 Trader = PaperTrader | CoreRebalancer
 
 
+def _target_vol(value: Any) -> float | None:
+    """Fail at startup on a bad ``core.target_vol``, not silently at every rebalance."""
+
+    if value is None:
+        return None
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        vol = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"core.target_vol must be a number like 0.10, got {value!r}") from None
+    if not (math.isfinite(vol) and 0 < vol <= 1):
+        raise ValueError(f"core.target_vol must be between 0 and 1, got {value!r}")
+    return vol
+
+
 def _core_rebalancer(config: dict[str, Any], store: StateStore) -> CoreRebalancer:
     core = config.get("core") or {}
     return CoreRebalancer(
@@ -207,6 +224,7 @@ def _core_rebalancer(config: dict[str, Any], store: StateStore) -> CoreRebalance
         risk=RiskEngine(_risk_limits(config)),
         alerts=_alerts(config, store),
         mode=CoreMode(core.get("mode", "defensive")),
+        target_vol=_target_vol(core.get("target_vol")),
         band=Decimal(str(core.get("band", "0.02"))),
         min_notional=Decimal(str(core.get("min_notional", "1.00"))),
         ledger=Ledger(Path(config.get("state", "state/trading.db"))),

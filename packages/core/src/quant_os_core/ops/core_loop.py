@@ -78,6 +78,7 @@ class CoreRebalancer:
     risk: RiskEngine
     alerts: AlertSink
     mode: CoreMode = CoreMode.DEFENSIVE
+    target_vol: float | None = None  # annualised book-volatility cap; None = off
     band: Decimal = Decimal("0.02")
     min_notional: Decimal = Decimal("1.00")
     cash_buffer: Decimal = Decimal("0.01")  # keep 1% of cash unspent for fill slippage
@@ -299,7 +300,9 @@ class CoreRebalancer:
         prices = {s: bars[s][-1].close for s in self.universe}
         try:
             targets = target_weights(
-                {s: [float(b.close) for b in bars[s]] for s in self.universe}, self.mode
+                {s: [float(b.close) for b in bars[s]] for s in self.universe},
+                self.mode,
+                target_vol=self.target_vol,
             )
         except ValueError as exc:
             self._alert("warning", "rebalance skipped", str(exc), report)

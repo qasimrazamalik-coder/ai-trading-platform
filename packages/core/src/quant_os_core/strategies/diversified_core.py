@@ -57,18 +57,44 @@ def _annual_vol(closes: Sequence[float], window: int) -> float:
     return math.sqrt(max(var, 1e-12) * TRADING_DAYS)
 
 
+def _portfolio_vol(
+    closes: Mapping[str, Sequence[float]], weights: Mapping[str, float], window: int
+) -> float:
+    """Annualised volatility of the weighted book from the covariance of log returns."""
+
+    held = [s for s, w in weights.items() if w > 0]
+    rets: dict[str, list[float]] = {}
+    for symbol in held:
+        tail = closes[symbol][-(window + 1) :]
+        rets[symbol] = [math.log(b / a) for a, b in pairwise(tail)]
+    means = {s: sum(r) / len(r) for s, r in rets.items()}
+    var = 0.0
+    for a in held:
+        for b in held:
+            cov = sum(
+                (x - means[a]) * (y - means[b]) for x, y in zip(rets[a], rets[b], strict=True)
+            ) / len(rets[a])
+            var += weights[a] * weights[b] * cov
+    return math.sqrt(max(var, 0.0) * TRADING_DAYS)
+
+
 def target_weights(
     closes: Mapping[str, Sequence[float]],
     mode: CoreMode = CoreMode.DEFENSIVE,
     *,
     vol_window: int = VOL_WINDOW,
     trend_window: int = TREND_WINDOW,
+    target_vol: float | None = None,
 ) -> dict[str, Decimal]:
     """Target weight per symbol from daily closes ending at the decision bar.
 
-    Weights are non-negative and sum to at most 1; the remainder is cash.
+    Weights are non-negative and sum to at most 1; the remainder is cash. With
+    ``target_vol`` (annualised, e.g. 0.10), a book whose recent volatility is above the
+    target is scaled down pro rata and the rest held as cash; it is never scaled up.
     """
 
+    if target_vol is not None and not (math.isfinite(target_vol) and target_vol > 0):
+        raise ValueError("target_vol must be a positive finite number")
     if not closes:
         raise ValueError("closes must not be empty")
     need = max(vol_window + 1, trend_window if mode is CoreMode.DEFENSIVE else 0)
@@ -79,7 +105,7 @@ def target_weights(
             raise ValueError(f"{symbol}: closes must be finite and positive")
     inverse = {s: 1.0 / _annual_vol(c, vol_window) for s, c in closes.items()}
     total = sum(inverse.values())
-    weights: dict[str, Decimal] = {}
+    raw: dict[str, float] = {}
     for symbol, inv in inverse.items():
         weight = inv / total
         if mode is CoreMode.DEFENSIVE:
@@ -87,8 +113,12 @@ def target_weights(
             average = sum(series[-trend_window:]) / trend_window
             if series[-1] <= average:
                 weight = 0.0
-        weights[symbol] = Decimal(repr(weight)).quantize(_WEIGHT_STEP, rounding=ROUND_DOWN)
-    return weights
+        raw[symbol] = weight
+    if target_vol is not None and any(w > 0 for w in raw.values()):
+        book_vol = _portfolio_vol(closes, raw, vol_window)
+        if book_vol > target_vol:
+            raw = {s: w * target_vol / book_vol for s, w in raw.items()}
+    return {s: Decimal(repr(w)).quantize(_WEIGHT_STEP, rounding=ROUND_DOWN) for s, w in raw.items()}
 
 
 def is_rebalance_day(today: date, last_rebalance: date | None) -> bool:

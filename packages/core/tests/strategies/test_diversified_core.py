@@ -36,6 +36,29 @@ def test_defensive_holds_cash_for_assets_below_their_average() -> None:
     assert 0 < w["UP"] < 1  # the down asset's share stays in cash, not levered into UP
 
 
+def test_target_vol_scales_down_a_wild_book_and_never_levers() -> None:
+    closes = {"A": _walk(4, vol=0.02), "B": _walk(5, vol=0.025)}  # ~30-40% a year
+    plain = target_weights(closes, CoreMode.GROWTH)
+    capped = target_weights(closes, CoreMode.GROWTH, target_vol=0.10)
+    assert sum(capped.values()) < Decimal("0.5")  # most of the book moved to cash
+    for symbol in closes:
+        assert capped[symbol] < plain[symbol]
+    ratio = float(capped["A"]) / float(capped["B"])
+    assert ratio == pytest.approx(float(plain["A"]) / float(plain["B"]), rel=0.01)
+    calm = {"A": _walk(6, vol=0.002), "B": _walk(7, vol=0.002)}  # ~3% a year
+    assert target_weights(calm, CoreMode.GROWTH, target_vol=0.10) == target_weights(
+        calm, CoreMode.GROWTH
+    )  # below target: unchanged, never scaled above 100%
+
+
+def test_target_vol_with_all_cash_and_bad_values() -> None:
+    falling = {"A": [300.0 - i for i in range(260)]}
+    assert target_weights(falling, CoreMode.DEFENSIVE, target_vol=0.10) == {"A": Decimal(0)}
+    for bad in (0.0, -0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="target_vol"):
+            target_weights({"A": _walk(1)}, CoreMode.GROWTH, target_vol=bad)
+
+
 def test_target_weights_rejects_short_or_bad_history() -> None:
     with pytest.raises(ValueError, match="at least 200"):
         target_weights({"A": _walk(1, n=100)}, CoreMode.DEFENSIVE)

@@ -202,7 +202,14 @@ def test_runner_builds_both_core_modes_from_example_configs(
     shariah = json.loads((examples / "paper_core.json").read_text()) | base
     core, _ = build_trader(shariah)
     assert isinstance(core, CoreRebalancer) and core.mode is CoreMode.DEFENSIVE
+    assert core.target_vol is None  # vol targeting stays off unless the config sets it
     assert set(core.universe) == {"SPUS", "HLAL", "UMMA", "SPRE", "SPSK", "AAAU"}
+    capped = shariah | {"core": {**shariah["core"], "target_vol": 0.1}}
+    core_capped, _ = build_trader(capped)
+    assert isinstance(core_capped, CoreRebalancer) and core_capped.target_vol == 0.1
+    for bad in (0, -0.1, True, 2.0, "x"):
+        with pytest.raises(ValueError, match="target_vol"):
+            build_trader(shariah | {"core": {**shariah["core"], "target_vol": bad}})
     original = json.loads((examples / "paper_core_original.json").read_text()) | base
     plan_mode = original | {"core": {**original["core"], "gate": "trade_plan"}}
     trader, _ = build_trader(plan_mode)
