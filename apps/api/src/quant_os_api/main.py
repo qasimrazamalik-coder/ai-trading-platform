@@ -579,7 +579,7 @@ def submit_paper_order(command: PaperOrderCommand) -> PaperOrderResponse:
         stop_price=command.stop_price,
     )
     try:
-        state = _paper_session.submit(request)
+        state = _paper_session.submit_spot(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _paper_order_response(state)

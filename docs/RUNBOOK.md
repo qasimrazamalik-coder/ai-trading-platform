@@ -89,6 +89,18 @@ Every closed trade grades the analysts who called it; council weights follow the
 
 Back up `state/` daily (copy the folder while the loop is stopped, or use `sqlite3 .backup`).
 
+### 5a. Watchdog alerts and broker stops
+
+| Alert | Meaning | What you do |
+|---|---|---|
+| `orphan orders` (critical) | Alpaca holds a working order the bot does not track; new entries pause | Cancel it in the Alpaca dashboard if you did not place it on purpose |
+| `fill quality` (warning) | Recent fills were more than 20 bp per round trip worse than planned | Check the weekly report; the cost learner raises the cost model by itself |
+| `cost learner` (info) | The cost model's slippage was raised to match real fills | Nothing; it never lowers costs. To undo it after a one-off bad week, stop the loop and delete the `cost_learned:<asset>` key from the `kv` table |
+| `exit waiting` (warning) | A market exit is held until the broker stop is cancelled | Nothing; it retries next step. If it repeats, cancel the stop by hand |
+
+Each stock or ETF position has a stop order at Alpaca named `qos-<SYMBOL>-sell-...-stop-<n>`.
+Do not cancel it by hand while the loop runs; the loop replaces it when the stop trails up.
+
 ### 5b. First week on Alpaca paper: check partial fills
 
 The built-in `PaperBroker` never fills an order in parts, so the partial-fill code only runs

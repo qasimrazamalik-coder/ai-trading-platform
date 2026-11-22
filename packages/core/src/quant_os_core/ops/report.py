@@ -31,6 +31,7 @@ from typing import Any
 
 from quant_os_core.ops.alerts import AlertSink
 from quant_os_core.ops.core_loop import TARGETS_KEY, WEIGHTS_KEY
+from quant_os_core.ops.fills import fill_slippage
 from quant_os_core.ops.state import StateStore
 
 SCREEN_MAX_AGE_DAYS = 120
@@ -167,15 +168,21 @@ def calibration_bands(rows: Sequence[Mapping[str, Any]]) -> list[CalibrationBand
     """Hit rate by stated confidence: a well-calibrated 0.6 wins about 60% of the time.
 
     Rows are ``closed_trades`` rows; trades stored before confidence was recorded are skipped.
-    A position sold in parts counts once per part.
+    A position sold in parts counts once, by the quantity-weighted profit of its parts.
     """
 
-    groups: dict[str, list[tuple[Decimal, bool]]] = {}
-    for row in rows:
+    positions: dict[str, tuple[Decimal, Decimal, Decimal]] = {}  # id -> confidence, sum, qty
+    for index, row in enumerate(rows):
         confidence, profit = _decimal(row.get("confidence")), _decimal(row.get("profit_ratio"))
         if confidence is None or profit is None:
             continue
-        groups.setdefault(_band(confidence), []).append((confidence, profit > 0))
+        quantity = _decimal(row.get("quantity")) or Decimal(1)
+        key = str(row.get("position_id") or f"row:{index}")
+        _, weighted, total = positions.get(key, (confidence, Decimal(0), Decimal(0)))
+        positions[key] = (confidence, weighted + profit * quantity, total + quantity)
+    groups: dict[str, list[tuple[Decimal, bool]]] = {}
+    for confidence, weighted, total in positions.values():
+        groups.setdefault(_band(confidence), []).append((confidence, weighted / total > 0))
     return [
         CalibrationBand(
             label,
@@ -265,20 +272,13 @@ def _execution_quality(
     if pairs:
         report.mean_profit = sum((n for n, _ in pairs), Decimal(0)) / len(pairs)
         report.mean_cautious_profit = sum((c for _, c in pairs), Decimal(0)) / len(pairs)
-    entries, exits = [], []
-    for r in week:
-        planned_in, filled_in = _decimal(r.get("planned_entry")), _decimal(r.get("entry_price"))
-        planned_out, filled_out = _decimal(r.get("planned_exit")), _decimal(r.get("exit_price"))
-        if not (planned_in and filled_in and planned_out and filled_out):
-            continue
-        entries.append((filled_in / planned_in - 1) * 10_000)  # paid more than planned: worse
-        exits.append((1 - filled_out / planned_out) * 10_000)  # got less than planned: worse
-    if entries:
-        report.slippage_trades = len(entries)
-        report.entry_slippage_bps = sum(entries, Decimal(0)) / len(entries)
-        report.exit_slippage_bps = sum(exits, Decimal(0)) / len(exits)
-        gap = report.entry_slippage_bps + report.exit_slippage_bps
-        if len(entries) >= MIN_SLIPPAGE_TRADES and gap > SLIPPAGE_ALERT_BPS:
+    slippage = fill_slippage(week)
+    if slippage is not None:
+        report.slippage_trades = slippage.trades
+        report.entry_slippage_bps = slippage.entry_bps
+        report.exit_slippage_bps = slippage.exit_bps
+        gap = slippage.round_trip_bps
+        if slippage.trades >= MIN_SLIPPAGE_TRADES and gap > SLIPPAGE_ALERT_BPS:
             report.warnings.append(
                 f"paper fills were {gap:.1f} bp worse per round trip than planned (over "
                 f"{SLIPPAGE_ALERT_BPS} bp): raise the spread and slippage in the cost model"

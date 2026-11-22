@@ -50,6 +50,28 @@
 - The weekly report shows profit after fees next to the cautious profit, how far fills landed
   from the planned prices (warning above 20 bp per round trip), and the hit rate by confidence
   band. An analyst's weight can rise above neutral only after 30 graded calls.
+- Broker-side protective stops: each stock or ETF position keeps a stop order resting at the
+  broker, at the position's current stop, so it stays protected while the loop is down. A
+  trailed stop replaces the order; a market exit cancels the stop first and never sells while
+  it may still fire; a stop never covers more than the broker holds or a disputed quantity;
+  stops are good-till-cancelled whole shares; no stop is placed before settlement on the
+  strict profile.
+  `"broker_stops": false` turns it off.
+- Watchdog agents run inside each step (`ops/watchdogs.py`): an orphan-order watch pauses
+  entries when the broker holds a working order the bot does not track; a fill-quality watch
+  warns when fills land far from plan; a cost learner raises (never lowers) the cost model's
+  slippage to what real fills cost, which only makes the edge filter stricter.
+- Strategy agents (`agents/strategy_agents.py`): grid and DCA agents carry the spot bots into
+  paper trading as trade plans, and `AgentCrew` keeps the best expected edge across agents
+  (`"agents": ["breakout", "grid", "dca"]`). Every plan still passes the full entry pipeline.
+- A position sold in parts counts as one position for analyst grading and calibration (the
+  protections still count every part, which keeps them at least as strict). `PaperBroker(fill_fraction=...)` fills orders in parts for offline tests. The
+  SEC Section 31 sell fee is in the stock and ETF cost model; the daily summary shows the
+  cautious mean trade.
+- Dashboard and web terminal: cautious mean trade and fees paid on the dashboard; fixed a
+  Windows connection reset on rejected requests, piling-up charts, unescaped server text, the
+  hidden mobile navigation and wrong-sign price changes; the API paper session refuses sells
+  above the quantity held (no short selling).
 
 ## 1.0.0 — 2026-09-14
 

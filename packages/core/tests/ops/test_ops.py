@@ -18,6 +18,7 @@ from quant_os_core.agents.exits import Bar, InvalidationRule, OpenPosition, Rule
 from quant_os_core.agents.pipeline import EntryPipeline
 from quant_os_core.agents.profit_engine import CostModel, RiskDial, dial_policy
 from quant_os_core.agents.simulator import ExitPolicy
+from quant_os_core.agents.strategy_agents import AgentCrew, GridAgent
 from quant_os_core.agents.trade_plan import PlanGovernor, TradePlan
 from quant_os_core.backtesting.models import OrderSide, OrderStatus, OrderType
 from quant_os_core.execution.broker import PaperBroker
@@ -39,7 +40,9 @@ from quant_os_core.ops.resilience import (
 )
 from quant_os_core.ops.signals import DonchianBreakout
 from quant_os_core.ops.state import StateStore
+from quant_os_core.ops.watchdogs import default_watchdogs
 from quant_os_core.risk_engine import ClosedTrade, ExitReason, ProtectionManager, RiskEngine
+from quant_os_core.risk_engine.protections import CooldownPeriod
 from quant_os_core.shariah import CryptoAsset, ShariahGate, ShariahProfile, halal_risk_limits
 
 T0 = datetime(2026, 11, 23, 15, 0, tzinfo=UTC)
@@ -849,3 +852,199 @@ def test_runner_builds_from_example_config_and_reads_csv(
     csv_file = tmp_path / "MEBL.csv"
     csv_file.write_text("time,high,low,close\n2026-11-20T10:30:00+00:00,301,295,299.5\n")
     assert load_csv_bars(csv_file)[0].close == Decimal("299.5")
+
+
+def test_watchdogs_pause_entries_for_an_orphan_order_but_not_for_the_bots_own(
+    tmp_path: Path,
+) -> None:
+    broker = _PartialSellBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    trader.watchdogs = default_watchdogs()
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    first = trader.step(T0, {"BTC/USD": _bars(["100"])})
+    assert first.entries_submitted == ["BTC/USD"] and not first.issues
+    broker.update_mark(iid, Decimal("111"))
+    trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "111"])})  # sell working
+    own = trader.step(T0 + timedelta(hours=1, minutes=5), {"BTC/USD": _bars(["100", "111"])})
+    assert not any("orphan" in i for i in own.issues)  # the working sell is the bot's own
+
+    other = _trader(tmp_path / "b", PaperBroker(initial_cash=Decimal("1000")))
+    other.watchdogs = default_watchdogs()
+    oid = other.universe["BTC/USD"].instrument.instrument_id
+    other.broker.update_mark(oid, Decimal("100"))  # type: ignore[attr-defined]
+    other.broker.submit(
+        entry_order(_plan(), oid, Decimal("0.1"), Decimal("100"), T0).model_copy(  # type: ignore[union-attr]
+            update={"client_order_id": "placed-by-hand", "limit_price": Decimal("1")}
+        )
+    )
+    paused = other.step(T0, {"BTC/USD": _bars(["100"])})
+    assert paused.entries_submitted == [] and any("placed-by-hand" in i for i in paused.issues)
+
+
+def _stop_trader(tmp_path: Path, trail: str | None = None) -> tuple[PaperTrader, PaperBroker]:
+    broker = PaperBroker(
+        initial_cash=Decimal("1000"), fee_rate=Decimal("0"), slippage_bps=Decimal("0")
+    )
+    trader = _trader(tmp_path, broker)
+    trader.broker_stops = frozenset({AssetClass.CRYPTO})
+    trader.watchdogs = default_watchdogs()
+    if trail is not None:
+        trader.exit_policy = ExitPolicy(trail_fraction=Decimal(trail), max_holding=None)
+    return trader, broker
+
+
+def _stops(broker: PaperBroker) -> list[BrokerOrderState]:
+    return [o for o in broker.open_orders() if "-stop-" in o.client_order_id]
+
+
+def test_a_broker_stop_protects_the_position_while_the_loop_is_down(tmp_path: Path) -> None:
+    trader, broker = _stop_trader(tmp_path)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    first = trader.step(T0, {"BTC/USD": _bars(["100"])})
+    assert first.fills == ["BTC/USD"] and len(_stops(broker)) == 1
+    assert not first.issues  # the bot's own stop is not an orphan
+    broker.update_mark(iid, Decimal("95"))  # the loop is down; the broker stop fires at 95
+    back = trader.step(T0 + timedelta(hours=2), {"BTC/USD": _bars(["100", "95", "95"])})
+    assert back.exits == ["BTC/USD"] and not back.unknown_state
+    assert not trader.store.open_positions() and not broker.account().positions
+    trade = trader.store.closed_trades()[-1]
+    assert trade.exit_reason is ExitReason.STOP_LOSS
+    assert trader.store.recent("closed_trades")[0]["exit_price"] == "95"
+
+
+def test_a_market_exit_cancels_the_broker_stop_first(tmp_path: Path) -> None:
+    trader, broker = _stop_trader(tmp_path)
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    broker.update_mark(iid, Decimal("111"))
+    report = trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "111"])})
+    assert report.exits == ["BTC/USD"] and not _stops(broker)
+    assert not broker.account().positions  # exactly one sell: nothing short
+    broker.update_mark(iid, Decimal("90"))  # a stale stop would have fired here
+    assert not broker.account().positions
+
+
+def test_a_trailed_stop_replaces_the_broker_order(tmp_path: Path) -> None:
+    trader, broker = _stop_trader(tmp_path, trail="0.05")
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    assert broker.order(_stops(broker)[0].client_order_id) is not None
+    broker.update_mark(iid, Decimal("105"))
+    trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "105"])})  # high 106
+    resting = _stops(broker)
+    assert len(resting) == 1
+    stored = json.loads(trader.store.get_value("stop_order:BTC/USD"))
+    assert Decimal(stored["stop"]) == Decimal("100.70")  # 106 x 0.95
+    assert stored["cid"] == resting[0].client_order_id
+
+
+def test_no_broker_stop_before_settlement_on_the_strict_profile(tmp_path: Path) -> None:
+    trader, _ = _stop_trader(tmp_path)
+    position = OpenPosition(_plan(), Decimal("1"), T0, earliest_exit=T0 + timedelta(days=1))
+    assert not trader._wants_broker_stop(position, AssetClass.CRYPTO, T0)
+    assert trader._wants_broker_stop(position, AssetClass.CRYPTO, T0 + timedelta(days=1))
+    assert not trader._wants_broker_stop(position, AssetClass.EQUITY, T0 + timedelta(days=1))
+
+
+def test_strategy_agent_plans_go_through_the_entry_pipeline(tmp_path: Path) -> None:
+    broker = PaperBroker(initial_cash=Decimal("1000"))
+    trader = _trader(tmp_path, broker)
+    trader.signal = AgentCrew((("grid", GridAgent()),))
+    swing = ["95", "100", "105", "100"] * 15
+    bars = _bars([*swing, "100", "97"], T0 - timedelta(hours=61))
+    broker.update_mark(trader.universe["BTC/USD"].instrument.instrument_id, Decimal("97"))
+    report = trader.step(T0, {"BTC/USD": bars})
+    decision = trader.store.recent("decisions")[0]
+    assert decision["symbol"] == "BTC/USD"  # the grid plan was judged by every pipeline stage
+    stages = [s["stage"] for s in json.loads(decision["stages"])]
+    assert stages[0] == "plan" and json.loads(decision["stages"])[0]["passed"]  # 2:1 or better
+    assert len(stages) > 1  # judged by the later stages too
+    assert report.entries_submitted == ["BTC/USD"] or "BTC/USD" in report.blocked
+
+
+def test_a_position_sold_in_parts_counts_as_one_position(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    for qty, profit, reason in (
+        ("1", "0.10", ExitReason.STOP_LOSS),
+        ("3", "-0.02", ExitReason.SIGNAL),
+    ):
+        store.record_close(
+            ClosedTrade("BTC/USD", T0, Decimal(profit), reason),
+            Decimal(qty),
+            Decimal("100"),
+            Decimal("100"),
+            position_id="BTC/USD@2026-11-23T15:00:00+00:00",
+        )
+    store.record_close(
+        ClosedTrade("ETH/USD", T0 + timedelta(hours=1), Decimal("0.05"), ExitReason.SIGNAL),
+        Decimal("1"),
+        Decimal("1"),
+        Decimal("1"),
+    )
+    positions = store.closed_positions()
+    assert [t.symbol for t in positions] == ["BTC/USD", "ETH/USD"]
+    assert positions[0].profit_ratio == (Decimal("0.10") + Decimal("-0.06")) / 4
+    assert positions[0].exit_reason is ExitReason.STOP_LOSS  # the worst part's reason wins
+    assert len(store.closed_trades()) == 3  # protections still count every part
+
+
+def test_paper_loop_end_to_end_on_a_broker_that_fills_in_halves(tmp_path: Path) -> None:
+    broker = PaperBroker(
+        initial_cash=Decimal("1000"),
+        fee_rate=Decimal("0"),
+        slippage_bps=Decimal("0"),
+        fill_fraction=Decimal("0.5"),
+    )
+    trader = _trader(tmp_path, broker)
+    trader.watchdogs = default_watchdogs()
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    first = trader.step(T0, {"BTC/USD": _bars(["100"])})
+    assert first.entries_submitted == ["BTC/USD"] and not first.unknown_state  # half bought
+    broker.update_mark(iid, Decimal("100"))  # the rest of the buy fills
+    second = trader.step(T0 + timedelta(minutes=5), {"BTC/USD": _bars(["100", "100"])})
+    assert second.fills == ["BTC/USD"] and not second.unknown_state
+    bought = trader.store.open_positions()[0].position.quantity
+    broker.update_mark(iid, Decimal("111"))
+    selling = trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "111"])})
+    assert selling.exits == [] and not selling.unknown_state  # half sold, half working
+    broker.update_mark(iid, Decimal("111"))
+    done = trader.step(T0 + timedelta(hours=1, minutes=5), {"BTC/USD": _bars(["100", "111"])})
+    assert done.exits == ["BTC/USD"] and not done.unknown_state and not done.issues
+    assert not trader.store.open_positions() and not broker.account().positions
+    assert Decimal(trader.store.recent("closed_trades")[0]["quantity"]) == bought
+
+
+def test_no_broker_stop_for_a_quantity_in_dispute(tmp_path: Path) -> None:
+    trader, broker = _stop_trader(tmp_path, trail="0.05")
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    old = _stops(broker)[0]
+    stored = trader.store.open_positions()[0].position
+    stored.quantity = stored.quantity * 2  # the bot now claims more than the broker holds
+    trader.store.save_position(stored, "crypto")
+    broker.update_mark(iid, Decimal("105"))
+    report = trader.step(T0 + timedelta(hours=1), {"BTC/USD": _bars(["100", "105"])})
+    assert report.unknown_state
+    assert [o.client_order_id for o in _stops(broker)] == [old.client_order_id]  # untouched
+    assert _stops(broker)[0].submitted_quantity <= broker.account().positions[0].quantity
+
+
+def test_a_broker_stop_out_starts_the_cooldown_in_the_same_step(tmp_path: Path) -> None:
+    trader, broker = _stop_trader(tmp_path)
+    trader.pipeline.protections = ProtectionManager([CooldownPeriod(timedelta(hours=1))])
+    iid = trader.universe["BTC/USD"].instrument.instrument_id
+    broker.update_mark(iid, Decimal("100"))
+    trader.step(T0, {"BTC/USD": _bars(["100"])})
+    broker.update_mark(iid, Decimal("95"))
+    now = T0 + timedelta(hours=2)
+    report = trader.step(now, {"BTC/USD": _bars(["100", "95", "95"])})
+    assert report.exits == ["BTC/USD"]
+    assert trader.store.closed_trades()[-1].exit_time == now  # not the later lookup time

@@ -31,7 +31,7 @@ section[hidden],[hidden]{display:none!important}
 h2{font-size:24px;font-weight:750;margin:0 0 4px}h3{font-size:16px;margin:0 0 10px}
 .lede{color:var(--soft);margin:0 0 20px;max-width:70ch}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;margin-bottom:20px}
-.kpi{padding:14px 16px;box-shadow:inset -1px -1px 0 var(--line)}.kpi{min-width:0}.kpi b{display:block;font-size:clamp(17px,1.5vw,22px);font-weight:750;overflow-wrap:anywhere}.kpi span{color:var(--soft);font-size:13px}
+.kpi{padding:14px 16px;box-shadow:inset -1px -1px 0 var(--line)}.kpi{min-width:0}.kpi b{display:block;font-size:clamp(17px,1.5vw,22px);font-weight:750;overflow-wrap:break-word}.kpi span{color:var(--soft);font-size:13px}.kpi small.tip{display:block;color:var(--soft);font-size:12px;line-height:1.35;margin-top:2px}
 .pos{color:var(--up)}.neg{color:var(--down)}
 bdi.n,code{direction:ltr;unicode-bidi:isolate}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:20px;min-width:0}
@@ -209,22 +209,25 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const N=v=>`<bdi class="n">${esc(v)}</bdi>`;
 const pct=x=>x==null?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null?"\\u2013":Number(x).toFixed(2);
 const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
-let I={lang:"en",dir:"ltr",speech:"en-US",strings:{}};const t=(k,v)=>{let s=I.strings[k]??k;for(const n in v||{})s=s.split("{"+n+"}").join(v[n]);return s};
+const EN={kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
+let I={lang:"en",dir:"ltr",speech:"en-US",strings:{}};const t=(k,v)=>{let s=I.strings[k]??EN[k]??k;for(const n in v||{})s=s.split("{"+n+"}").join(v[n]);return s};
 const GATES=["plan","edge","sizing","cost_guard","shariah","protections","governor","council","risk"];
 const charts={};let last=null,FX=null,cur=store.get("qos.cur")||"PKR";
 function locale(){return {en:"en-US",ur:"ur-PK",ar:"ar-SA"}[I.lang]+"-u-nu-latn"}
 function money(usd){if(usd==null)return"\\u2013";let code="USD",v=usd;if(FX&&cur!=="USD"&&FX.rates[cur]){code=cur;v=usd*Number(FX.rates[cur])}
- try{return new Intl.NumberFormat("en-US",{style:"currency",currency:code,minimumFractionDigits:0,maximumFractionDigits:code==="BTC"?8:Math.abs(v)>=100000?0:2}).format(v)}catch(e){return code+" "+v.toFixed(2)}}
+ try{return new Intl.NumberFormat("en-US",{style:"currency",currency:code,minimumFractionDigits:0,maximumFractionDigits:code==="BTC"?8:Math.abs(v)>=100000?0:2}).format(v).replace(/\\u00a0/g," ")}catch(e){return code+" "+v.toFixed(2)}}
 function group(s){if(s==null)return"\\u2013";if(s===true)return t("yes");if(s===false)return t("no");const[a,b]=String(s).split(".");return a.replace(/\\B(?=(\\d{3})+(?!\\d))/g,",")+(b!=null?"."+b:"")}
-function mk(id,h){if(!LC)return null;const el=$(id);el.innerHTML="";const c=LC.createChart(el,{height:h||el.clientHeight,layout:{background:{color:"transparent"},textColor:css("--soft"),fontFamily:"Public Sans"},grid:{vertLines:{color:css("--line")},horzLines:{color:css("--line")}},rightPriceScale:{borderColor:css("--line")},timeScale:{borderColor:css("--line")}});new ResizeObserver(()=>c.applyOptions({width:el.clientWidth})).observe(el);return c}
+const made={};
+function mk(id,h){if(!LC)return null;const el=$(id);if(made[id]){made[id].ro.disconnect();made[id].c.remove();delete made[id]}el.innerHTML="";const c=LC.createChart(el,{height:h||el.clientHeight,layout:{background:{color:"transparent"},textColor:css("--soft"),fontFamily:"Public Sans"},grid:{vertLines:{color:css("--line")},horzLines:{color:css("--line")}},rightPriceScale:{borderColor:css("--line")},timeScale:{borderColor:css("--line")}});const ro=new ResizeObserver(()=>c.applyOptions({width:el.clientWidth}));ro.observe(el);made[id]={c,ro};return c}
 function noLib(id){$(id).innerHTML=`<p class="empty">${esc(t("no_lib"))}</p>`}
 const day=iso=>iso.slice(0,10);
 function dedupe(rows){const m=new Map();rows.forEach(r=>m.set(r.time,r));return [...m.values()]}
 function state(s){last=s;
  $("mode").textContent=s.kill_switch?t("mode_kill"):t("mode_paper");
  const m=s.metrics||{};const eq=s.equity.length?s.equity[s.equity.length-1][1]:null;
- const k=[["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),m.total_return>=0?"pos":"neg"],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_open_positions",String(s.positions.length),""]];
- $("kpis").innerHTML=k.map(([l,v,c])=>`<div class="kpi"><b class="${c}">${N(v)}</b><span>${esc(t(l))}</span></div>`).join("");
+ const tone=x=>x==null?"":x>=0?"pos":"neg";
+ const k=[["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),tone(m.total_return)],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_cautious_mean",pct(s.cautious_mean_trade),tone(s.cautious_mean_trade),"tip_cautious"],["kpi_fees_paid",s.fees_paid==null?"\\u2013":money(Number(s.fees_paid)),""],["kpi_open_positions",String(s.positions.length),""]];
+ $("kpis").innerHTML=k.map(([l,v,c,tip])=>`<div class="kpi"${tip?` title="${esc(t(tip))}"`:""}><b class="${c}">${N(v)}</b><span>${esc(t(l))}</span>${tip?`<small class="tip">${esc(t(tip))}</small>`:""}</div>`).join("");
  const b=s.blocked_by||{};$("ladder").innerHTML=GATES.filter(g=>g in b||["shariah","risk","protections"].includes(g)).map(g=>`<div class="rung ${b[g]?"hit":""}"><strong>${N(b[g]||0)}</strong><small>${esc(t("gate_"+g))}</small></div>`).join("");
  if(LC&&s.equity.length>1){charts.eq=charts.eq||mk("eq");charts.dd=charts.dd||mk("dd");
   if(!charts.eqs){charts.eqs=charts.eq.addAreaSeries({lineColor:css("--act"),topColor:"rgba(59,75,168,.25)",bottomColor:"rgba(59,75,168,0)"});charts.dds=charts.dd.addAreaSeries({lineColor:css("--down"),topColor:"rgba(180,68,46,0)",bottomColor:"rgba(180,68,46,.3)",invertFilledArea:true})}
@@ -236,15 +239,15 @@ function state(s){last=s;
  $("qt").innerHTML=Object.entries(s.formulas||{}).map(([n,[f,why]])=>{const v=m[n];const pc=["total_return","cagr","volatility","max_drawdown","win_rate","expectancy"].includes(n);return `<tr><td>${esc(I.strings["m_"+n]||n.replace("_"," "))}</td><td>${N(pc?pct(v):num(v))}</td><td><code>${esc(f)}</code></td><td>${esc(I.strings["w_"+n]||why)}</td></tr>`}).join("");
 }
 async function refresh(){try{state(await (await fetch("/api/state")).json())}catch(e){$("mode").textContent=t("mode_error")}}
-async function loadSymbols(){const s=await (await fetch("/api/symbols")).json();$("sym").innerHTML=s.map(x=>`<option>${esc(x)}</option>`).join("")||`<option disabled>${esc(t("no_csv"))}</option>`;if(s.length){$("sym").value=s.includes("SPUS")?"SPUS":s[0];drawBars()}}
-async function drawBars(){if(!LC){noLib("px");return}const r=await fetch("/api/bars?symbol="+encodeURIComponent($("sym").value));if(!r.ok)return;const d=(await r.json()).bars;
+async function loadSymbols(){let s=[];try{const r=await fetch("/api/symbols");if(r.ok)s=await r.json()}catch(e){}$("sym").innerHTML=s.map(x=>`<option>${esc(x)}</option>`).join("")||`<option disabled>${esc(t("no_csv"))}</option>`;if(s.length){$("sym").value=s.includes("SPUS")?"SPUS":s[0];drawBars()}}
+async function drawBars(){if(!LC){noLib("px");return}let d;try{const r=await fetch("/api/bars?symbol="+encodeURIComponent($("sym").value));if(!r.ok)return;d=(await r.json()).bars}catch(e){return}
  const c=mk("px",420),cr=mk("rsi",140);const cs=c.addCandlestickSeries({upColor:css("--up"),downColor:css("--down"),borderVisible:false,wickUpColor:css("--up"),wickDownColor:css("--down")});cs.setData(d.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));
  const line=(k,col,w)=>{const s=c.addLineSeries({color:col,lineWidth:w,priceLineVisible:false,lastValueVisible:false});s.setData(d.filter(b=>b[k]!=null).map(b=>({time:b.time,value:b[k]})))};
  line("sma50","#3b4ba8",2);line("sma200","#9a7622",2);line("bb_upper","#8a9aa3",1);line("bb_lower","#8a9aa3",1);
  const rs=cr.addLineSeries({color:css("--act"),lineWidth:1.5,priceLineVisible:false});rs.setData(d.filter(b=>b.rsi!=null).map(b=>({time:b.time,value:b.rsi})));
  [70,30].forEach(v=>rs.createPriceLine({price:v,color:css("--soft"),lineStyle:2,lineWidth:1,axisLabelVisible:true}));c.timeScale().fitContent();cr.timeScale().fitContent()}
 async function drawBook(){const svg=$("book");$("spread").textContent=t("loading");
- const r=await fetch("/api/depth?symbol="+encodeURIComponent($("dsym").value));const d=await r.json();
+ let r,d;try{r=await fetch("/api/depth?symbol="+encodeURIComponent($("dsym").value));d=await r.json()}catch(e){$("spread").textContent=t("book_unavailable");svg.innerHTML="";return}
  if(!r.ok){$("spread").textContent=d.error||t("book_unavailable");svg.innerHTML="";return}
  const all=[...d.bids,...d.asks];if(!all.length){$("spread").textContent=t("book_empty");return}
  const px=all.map(p=>p[0]),qty=all.map(p=>p[1]);const x0=Math.min(...px),x1=Math.max(...px),q1=Math.max(...qty);
@@ -254,7 +257,7 @@ async function drawBook(){const svg=$("book");$("spread").textContent=t("loading
  $("spread").textContent=d.spread==null?"":t("spread_fmt",{spread:d.spread.toFixed(2),bps:d.spread_bps.toFixed(1)})}
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button").forEach(x=>x.removeAttribute("aria-current"));b.setAttribute("aria-current","page");document.querySelectorAll("main section").forEach(s=>s.hidden=s.id!==b.dataset.tab);if(b.dataset.tab==="depth")drawBook();if(b.dataset.tab==="charts"&&!$("sym").options.length)loadSymbols()});
 $("sym").onchange=drawBars;$("dsym").onchange=drawBook;$("dref").onclick=drawBook;
-async function kill(on){const r=await fetch("/api/kill",{method:"POST",headers:{"Authorization":"Bearer "+$("tok").value,"Content-Type":"application/json"},body:JSON.stringify({on,reason:"dashboard"})});$("ks").textContent=r.ok?(on?t("ks_on"):t("ks_off")):t("ks_wrong");refresh()}
+async function kill(on){try{const r=await fetch("/api/kill",{method:"POST",headers:{"Authorization":"Bearer "+$("tok").value,"Content-Type":"application/json"},body:JSON.stringify({on,reason:"dashboard"})});$("ks").textContent=r.ok?(on?t("ks_on"):t("ks_off")):(r.status===401?t("ks_wrong"):t("mode_error"))}catch(e){$("ks").textContent=t("mode_error")}refresh()}
 $("kill").onclick=()=>kill(true);$("unkill").onclick=()=>kill(false);
 
 /* ---- currency ---- */
@@ -380,16 +383,16 @@ async function loadRules(){try{const r=await fetch("/api/rulebook?lang="+encodeU
 
 /* ---- settings ---- */
 let sdata=null;const sdirty={};
-function ctl(s){const v=s.key in sdirty?sdirty[s.key]:s.value;const dis=s.locked?" disabled":"";const id="s_"+s.key;
- if(s.kind==="bool")return `<label class="check"><input type="checkbox" id="${id}" data-k="${s.key}"${v?" checked":""}${dis}><span>${esc(v?t("on"):t("off"))}</span></label>`;
- if(s.kind==="choice")return `<select id="${id}" data-k="${s.key}"${dis}>${s.choices.map(c=>`<option value="${esc(c)}"${c===v?" selected":""}>${esc(I.strings["o_"+c]||c)}</option>`).join("")}</select>`;
- if(s.kind==="multi")return `<div class="multi">${s.choices.map(c=>`<label><input type="checkbox" data-k="${s.key}" data-c="${esc(c)}"${v.includes(c)?" checked":""}${dis}>${esc(I.strings["o_"+c]||c)}</label>`).join("")}</div>`;
+function ctl(s){const v=s.key in sdirty?sdirty[s.key]:s.value;const dis=s.locked?" disabled":"";const id=esc("s_"+s.key),key=esc(s.key);
+ if(s.kind==="bool")return `<label class="check"><input type="checkbox" id="${id}" data-k="${key}"${v?" checked":""}${dis}><span>${esc(v?t("on"):t("off"))}</span></label>`;
+ if(s.kind==="choice")return `<select id="${id}" data-k="${key}"${dis}>${s.choices.map(c=>`<option value="${esc(c)}"${c===v?" selected":""}>${esc(I.strings["o_"+c]||c)}</option>`).join("")}</select>`;
+ if(s.kind==="multi")return `<div class="multi">${s.choices.map(c=>`<label><input type="checkbox" data-k="${key}" data-c="${esc(c)}"${v.includes(c)?" checked":""}${dis}>${esc(I.strings["o_"+c]||c)}</label>`).join("")}</div>`;
  if(s.kind==="list")return `<div dir="ltr">${v.map(x=>`<code>${esc(x)}</code>`).join(" ")}</div>`;
  const range=s.min!=null?`<span class="muted">${esc(t("range_fmt",{min:s.min,max:s.max}))}${s.unit?" "+esc(s.unit):""}</span>`:"";
- return `<input id="${id}" data-k="${s.key}" value="${esc(v)}" dir="ltr"${s.kind==="text"?"":' inputmode="decimal"'} autocomplete="off"${dis}>${range}`}
+ return `<input id="${id}" data-k="${key}" value="${esc(v)}" dir="ltr"${s.kind==="text"?"":' inputmode="decimal"'} autocomplete="off"${dis}>${range}`}
 function drawSettings(){if(!sdata)return;const q=$("sq").value.trim().toLowerCase();
  $("slist").innerHTML=sdata.groups.map(g=>{const rows=sdata.settings.filter(s=>s.group===g&&(!q||[s.key,s.description,I.strings["s_"+s.key]||"",s.lock_reason].join(" ").toLowerCase().includes(q)));
-  if(!rows.length)return"";return `<div class="panel"><h3>${esc(t("sg_"+g))}</h3>${rows.map(s=>`<div class="set${s.locked?" locked":""}"><div><label for="s_${s.key}"><b>${esc(I.strings["s_"+s.key]||s.key)}</b></label><p dir="ltr">${esc(s.description)}</p>${s.locked?`<p class="lock">${LOCK}${esc(t("locked"))}: <span dir="ltr">${esc(s.lock_reason)}</span></p>`:""}<p class="muted"><code>${esc(s.key)}</code> · ${esc(t("default_fmt",{v:Array.isArray(s.default)?s.default.join(", "):String(s.default)}))}</p></div><div class="ctl">${ctl(s)}<span class="err" id="se_${s.key}"></span></div></div>`).join("")}</div>`}).join("")||`<p class="empty">${esc(t("no_match"))}</p>`;
+  if(!rows.length)return"";return `<div class="panel"><h3>${esc(t("sg_"+g))}</h3>${rows.map(s=>`<div class="set${s.locked?" locked":""}"><div><label for="s_${esc(s.key)}"><b>${esc(I.strings["s_"+s.key]||s.key)}</b></label><p dir="ltr">${esc(s.description)}</p>${s.locked?`<p class="lock">${LOCK}${esc(t("locked"))}: <span dir="ltr">${esc(s.lock_reason)}</span></p>`:""}<p class="muted"><code>${esc(s.key)}</code> · ${esc(t("default_fmt",{v:Array.isArray(s.default)?s.default.join(", "):String(s.default)}))}</p></div><div class="ctl">${ctl(s)}<span class="err" id="se_${esc(s.key)}"></span></div></div>`).join("")}</div>`}).join("")||`<p class="empty">${esc(t("no_match"))}</p>`;
  document.querySelectorAll("#slist [data-k]").forEach(el=>el.onchange=()=>{const k=el.dataset.k;const s=sdata.settings.find(x=>x.key===k);
   if(s.kind==="bool")sdirty[k]=el.checked;else if(s.kind==="multi")sdirty[k]=[...document.querySelectorAll(`#slist [data-k="${k}"]:checked`)].map(x=>x.dataset.c);else sdirty[k]=el.value;$("smsg").textContent=t("unsaved")})}
 async function loadSettings(){try{const r=await fetch("/api/settings");if(r.ok){sdata=await r.json();drawSettings()}}catch(e){}}

@@ -32,6 +32,10 @@ class PaperBroker:
     Market orders fill immediately at the current mark plus configured adverse slippage.
     Limit/stop orders remain pending until a later mark makes them executable. All money
     values remain Decimal at the execution boundary.
+
+    ``fill_fraction`` below 1 fills each order in parts: every executable mark fills that
+    fraction of the order's size (or the rest, if smaller), so partial fills can be tested
+    offline the way a real venue produces them.
     """
 
     def __init__(
@@ -40,11 +44,15 @@ class PaperBroker:
         initial_cash: Decimal = Decimal("100000"),
         fee_rate: Decimal = Decimal("0.0005"),
         slippage_bps: Decimal = Decimal("1"),
+        fill_fraction: Decimal = Decimal("1"),
     ) -> None:
         if initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
         if fee_rate < 0 or slippage_bps < 0:
             raise ValueError("fees and slippage cannot be negative")
+        if not Decimal("0") < fill_fraction <= Decimal("1"):
+            raise ValueError("fill_fraction must be in (0, 1]")
+        self._fill_fraction = fill_fraction
         self._cash = initial_cash
         self._fee_rate = fee_rate
         self._slippage_bps = slippage_bps
@@ -189,7 +197,7 @@ class PaperBroker:
         timestamp: datetime,
     ) -> BrokerOrderState:
         price = self._execution_price(request, mark)
-        quantity = state.remaining_quantity
+        quantity = min(state.remaining_quantity, state.submitted_quantity * self._fill_fraction)
         notional = quantity * price
         fee = abs(notional) * self._fee_rate
         signed_quantity = quantity if request.side is OrderSide.BUY else -quantity
@@ -198,11 +206,19 @@ class PaperBroker:
         else:
             self._cash += notional - fee
         self._apply_position(request.instrument_id, signed_quantity, price)
+        total = state.filled_quantity + quantity
+        average = (
+            price
+            if state.average_fill_price is None
+            else (state.average_fill_price * state.filled_quantity + price * quantity) / total
+        )
         filled = state.model_copy(
             update={
-                "status": OrderStatus.FILLED,
-                "filled_quantity": state.submitted_quantity,
-                "average_fill_price": price,
+                "status": OrderStatus.FILLED
+                if total >= state.submitted_quantity
+                else OrderStatus.PARTIALLY_FILLED,
+                "filled_quantity": total,
+                "average_fill_price": average,
                 "updated_at": timestamp,
             }
         )
@@ -238,9 +254,7 @@ class PaperBroker:
             return
         if old_quantity == 0 or (old_quantity > 0) == (delta > 0):
             gross_quantity = abs(old_quantity) + abs(delta)
-            average = (
-                abs(old_quantity) * old_average + abs(delta) * price
-            ) / gross_quantity
+            average = (abs(old_quantity) * old_average + abs(delta) * price) / gross_quantity
         elif abs(delta) > abs(old_quantity):
             average = price
         else:

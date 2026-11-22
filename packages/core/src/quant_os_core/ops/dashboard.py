@@ -38,6 +38,7 @@ from quant_os_core.ops.settings_store import SettingsError, SettingsStore, setti
 from quant_os_core.ops.state import StateStore
 
 MAX_BODY = 10_000
+MAX_DRAIN = 1_000_000  # largest unwanted body read and dropped before replying
 MAX_QUESTION = 1_000
 Ask = Callable[[str, str], dict[str, Any]]
 
@@ -90,11 +91,19 @@ def snapshot(store: StateStore) -> dict[str, Any]:
         drawdown.append(float(equity / peak - 1) if peak > 0 else 0.0)
     decisions = store.recent("decisions", 500)
     blocked = Counter(d["blocked_by"] for d in decisions if not d["approved"])
-    closed = store.recent("closed_trades", 200)
+    every_close = store.recent("closed_trades", 1_000_000)
+    closed = every_close[:200]
     wins = sum(1 for t in closed if Decimal(t["profit_ratio"]) > 0)
     ratios = [float(t["profit_ratio"]) for t in closed]
+    # '' means the trade was closed before these columns existed: unknown, so skipped.
+    cautious = [Decimal(t["cautious_profit_ratio"]) for t in closed if t["cautious_profit_ratio"]]
+    fees = sum((Decimal(t["fees"]) for t in every_close if t["fees"]), Decimal("0"))
     return {
         "metrics": analytics.metrics([(t.isoformat(), float(e)) for t, e in curve], ratios),
+        "cautious_mean_trade": float(sum(cautious) / len(cautious)) if cautious else None,
+        "cautious_trades": len(cautious),
+        "fees_paid": str(fees),
+        "fees_known_trades": sum(1 for t in every_close if t["fees"]),
         "formulas": analytics.FORMULAS,
         "kill_switch": store.kill_switch_on(),
         "equity": [[t.isoformat(), float(e)] for t, e in curve],
@@ -159,8 +168,37 @@ def make_handler(
             return {}
 
     class Handler(BaseHTTPRequestHandler):
+        # Socket timeout: a client that announces more body than it sends cannot hold a
+        # thread forever.
+        timeout = 10
+
         def log_message(self, fmt: str, *args: Any) -> None:
             return
+
+        def _drain(self) -> None:
+            """Read and drop a request body this handler will not use.
+
+            Replying without reading the body leaves it unread in the socket. Closing a socket
+            with unread input makes the OS send a reset (Windows does so reliably), and the
+            client can lose the reply it had not read yet: ConnectionAbortedError instead of
+            the 401, 404 or 413. Bodies above MAX_DRAIN are not drained; the connection closes.
+            """
+
+            try:
+                remaining = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return
+            if remaining > MAX_DRAIN:
+                self.close_connection = True
+                return
+            try:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65_536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                self.close_connection = True
 
         def _send(self, status: int, body: bytes, kind: str) -> None:
             self.send_response(status)
@@ -263,6 +301,8 @@ def make_handler(
                 length = -1
             if length < 0 or length > MAX_BODY:
                 status = 413 if length > MAX_BODY else 400
+                if length > MAX_BODY:
+                    self._drain()
                 self._json(status, {"error": f"body must be JSON under {MAX_BODY} bytes"})
                 return None
             try:
@@ -273,6 +313,7 @@ def make_handler(
 
         def _calc(self, name: str) -> None:
             if name not in calculators.CALCULATORS:
+                self._drain()
                 self._json(404, {"error": "unknown calculator"})
                 return
             payload = self._body()
@@ -316,6 +357,7 @@ def make_handler(
                 header.encode(), f"Bearer {token}".encode()
             )
             if not ok:
+                self._drain()
                 self._send(401, b'{"error":"unauthorized"}', "application/json")
             return ok
 
@@ -445,19 +487,16 @@ def make_handler(
                 self._run(route[0], auth=route[1])
                 return
             if self.path != "/api/kill":
+                self._drain()
                 self._send(404, b"{}", "application/json")
                 return
-            header = self.headers.get("Authorization", "")
-            if len(token) < 16 or not hmac.compare_digest(
-                header.encode(), f"Bearer {token}".encode()
-            ):
-                self._send(401, b'{"error":"unauthorized"}', "application/json")
+            if not self._authorized():
                 return
-            length = min(int(self.headers.get("Content-Length") or 0), 10_000)
-            try:
-                payload = json.loads(self.rfile.read(length) or b"{}")
-            except json.JSONDecodeError:
-                self._send(400, b'{"error":"bad json"}', "application/json")
+            payload = self._body()
+            if payload is None:
+                return
+            if not isinstance(payload, dict):
+                self._json(400, {"error": "send a JSON object"})
                 return
             store.set_kill_switch(bool(payload.get("on")), str(payload.get("reason", "dashboard")))
             self._send(

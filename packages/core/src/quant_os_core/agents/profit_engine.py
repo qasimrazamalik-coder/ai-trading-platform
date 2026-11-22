@@ -33,6 +33,7 @@ class VenueCost:
     taker_fee: Decimal
     half_spread: Decimal
     slippage: Decimal
+    sell_fee: Decimal = Decimal("0")  # regulatory fee on sales only (US: SEC Section 31)
 
     def per_side(self, *, maker: bool) -> Decimal:
         fee = self.maker_fee if maker else self.taker_fee
@@ -42,11 +43,20 @@ class VenueCost:
         return fee + crossing
 
 
-# Defaults: Alpaca stocks are commission-free (regulatory fees ignored as negligible);
-# liquid US large caps quote about 1-2 bp half-spread. Crypto tier-1 fees from Alpaca docs.
+# SEC Section 31 fee on US stock and ETF sales: $20.60 per million from 2026-04-04
+# (https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2). FINRA's per-share TAF is
+# left out: it is capped per trade and needs the share count.
+US_SELL_FEE = Decimal("0.0000206")
+
+# Defaults: Alpaca stocks are commission-free apart from the regulatory sell fee; liquid US
+# large caps quote about 1-2 bp half-spread. Crypto tier-1 fees from Alpaca docs.
 DEFAULT_COSTS: Mapping[AssetClass, VenueCost] = {
-    AssetClass.EQUITY: VenueCost(Decimal("0"), Decimal("0"), Decimal("0.0002"), Decimal("0.0003")),
-    AssetClass.ETF: VenueCost(Decimal("0"), Decimal("0"), Decimal("0.0001"), Decimal("0.0002")),
+    AssetClass.EQUITY: VenueCost(
+        Decimal("0"), Decimal("0"), Decimal("0.0002"), Decimal("0.0003"), US_SELL_FEE
+    ),
+    AssetClass.ETF: VenueCost(
+        Decimal("0"), Decimal("0"), Decimal("0.0001"), Decimal("0.0002"), US_SELL_FEE
+    ),
     AssetClass.CRYPTO: VenueCost(
         Decimal("0.0015"), Decimal("0.0025"), Decimal("0.0003"), Decimal("0.0005")
     ),
@@ -67,7 +77,8 @@ class CostModel:
         venue = self.costs.get(asset_class)
         if venue is None:
             raise ValueError(f"no cost model for {asset_class}")
-        return venue.per_side(maker=self.prefer_maker) + venue.per_side(maker=False)
+        exit_side = venue.per_side(maker=False) + venue.sell_fee
+        return venue.per_side(maker=self.prefer_maker) + exit_side
 
 
 @dataclass(frozen=True, slots=True)

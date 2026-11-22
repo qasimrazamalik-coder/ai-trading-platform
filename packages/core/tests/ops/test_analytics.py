@@ -93,6 +93,78 @@ def test_dashboard_serves_charts_depth_and_metrics(tmp_path: Path) -> None:
         assert "Order book depth" in page and "Setup guide" in page
     finally:
         httpd.shutdown()
+        httpd.server_close()
+
+
+def test_snapshot_reports_cautious_mean_and_fees_skipping_unknowns(tmp_path: Path) -> None:
+    from quant_os_core.risk_engine import ClosedTrade, ExitReason
+
+    store = StateStore(tmp_path / "t.db")
+    empty = snapshot(store)
+    assert empty["cautious_mean_trade"] is None and empty["fees_paid"] == "0"
+    when = datetime(2026, 3, 2, tzinfo=UTC)
+
+    def close(profit: str, cautious: str | None, fee: str | None) -> None:
+        store.record_close(
+            ClosedTrade("SPUS", when, Decimal(profit), ExitReason.SIGNAL),
+            Decimal("1"),
+            Decimal("100"),
+            Decimal("101"),
+            cautious_profit_ratio=None if cautious is None else Decimal(cautious),
+            fees=None if fee is None else Decimal(fee),
+        )
+
+    close("0.03", "0.02", "0.10")
+    close("-0.01", "-0.02", "0.25")
+    close("0.05", None, None)  # an old row: '' in both columns, so unknown, not zero
+    out = snapshot(store)
+    assert out["cautious_mean_trade"] == pytest.approx(0.0)
+    assert out["cautious_trades"] == 2
+    assert Decimal(out["fees_paid"]) == Decimal("0.35")
+    assert out["fees_known_trades"] == 2
+    assert out["metrics"]["expectancy"] == pytest.approx((0.03 - 0.01 + 0.05) / 3)
+
+
+def test_dashboard_page_labels_cautious_mean_and_fees() -> None:
+    from quant_os_core.ops.dashboard_page import PAGE
+
+    assert "Cautious mean trade" in PAGE and "Fees paid" in PAGE
+    assert "spread and slippage taken off both fills; judge the strategy on this" in PAGE
+
+
+def test_rejected_bodies_are_drained_so_replies_arrive(tmp_path: Path) -> None:
+    """413, 401 and 404 replies sent before the body is read must still reach the client.
+
+    Without draining, the server closed sockets with unread input; Windows then resets the
+    connection and the client saw ConnectionAbortedError about 1 time in 25.
+    """
+
+    store = StateStore(tmp_path / "t.db")
+    httpd = ThreadingHTTPServer(
+        ("127.0.0.1", 0), make_handler(store, "x" * 20, ask=lambda q, lang: {})
+    )
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    padded = b'{"on": true}' + b" " * 4000
+    cases = (
+        ("/api/calc/zakat", b"{" + b" " * 20_000 + b"}", 413),
+        ("/api/ledger/fill", padded, 401),
+        ("/api/kill", padded, 401),
+        ("/api/calc/nope", padded, 404),
+        ("/api/nope", padded, 404),
+    )
+    try:
+        for _ in range(20):
+            for path, body, code in cases:
+                req = urllib.request.Request(base + path, data=body, method="POST")
+                with pytest.raises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5)
+                assert err.value.code == code
+                err.value.close()
+        assert store.kill_switch_on() is False
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_depth_drops_far_off_levels() -> None:

@@ -148,7 +148,11 @@ class AlpacaPaperBroker:
             "symbol": symbol,
             "side": request.side.value,
             "type": request.order_type.value,
-            "time_in_force": "gtc" if "/" in symbol else "day",
+            # A protective stop must outlive the session: stops are good-till-cancelled
+            # (the loop sends whole shares, which Alpaca allows to be gtc).
+            "time_in_force": (
+                "gtc" if "/" in symbol or request.order_type is OrderType.STOP else "day"
+            ),
             "client_order_id": request.client_order_id,
         }
         if request.notional is not None and request.order_type is OrderType.MARKET:

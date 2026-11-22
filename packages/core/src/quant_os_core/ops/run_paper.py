@@ -29,7 +29,7 @@ from quant_os_core.agents.exits import Bar
 from quant_os_core.agents.pipeline import EntryPipeline
 from quant_os_core.agents.profit_engine import CostModel, RiskDial, dial_policy
 from quant_os_core.agents.simulator import ExitPolicy
-from quant_os_core.agents.trade_plan import PlanGovernor
+from quant_os_core.agents.trade_plan import PlanGovernor, PlanPolicy
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
 from quant_os_core.market_data.free_sources import AlpacaBars, AlpacaCryptoBars
 from quant_os_core.ops.alerts import AlertSink, MultiSink, NtfySink, StoreSink, WebhookSink
@@ -40,6 +40,7 @@ from quant_os_core.ops.paper_loop import PaperTrader, UniverseItem
 from quant_os_core.ops.resilience import CircuitBreaker, retry
 from quant_os_core.ops.signals import CoreTrendSignal, DonchianBreakout, ForecastBreakout
 from quant_os_core.ops.state import StateStore
+from quant_os_core.ops.watchdogs import default_watchdogs
 from quant_os_core.risk_engine import RiskEngine, RiskLimits, default_protections
 from quant_os_core.shariah import (
     CompanyFinancials,
@@ -87,8 +88,11 @@ def _universe(config: dict[str, Any]) -> dict[str, UniverseItem]:
     return items
 
 
-def _signal(config: dict[str, Any]) -> Any:
+def _signal(config: dict[str, Any], policy: PlanPolicy | None = None) -> Any:
     """Primary signal, optionally filtered by the trained neural confidence model.
+
+    ``"agents": ["breakout", "grid", "dca"]`` runs those strategy agents together and keeps the
+    plan with the best expected edge (``agents.strategy_agents``).
 
     A configured model that is missing or unreadable stops the loop from starting rather than
     silently trading without its filter.
@@ -96,7 +100,17 @@ def _signal(config: dict[str, Any]) -> Any:
 
     if config.get("strategy") == "core":  # trade-plan mode of the diversified core
         return CoreTrendSignal()
-    primary = ForecastBreakout() if config.get("signal") == "forecast" else DonchianBreakout()
+    breakout = ForecastBreakout() if config.get("signal") == "forecast" else DonchianBreakout()
+    primary: Any = breakout
+    names = config.get("agents")
+    if names:  # strategy agents; every plan still goes through the entry pipeline
+        from quant_os_core.agents.strategy_agents import AgentCrew, DcaAgent, GridAgent
+
+        known: dict[str, Any] = {"breakout": breakout, "grid": GridAgent(), "dca": DcaAgent()}
+        unknown = [n for n in names if n not in known]
+        if unknown:
+            raise ValueError(f"unknown agents {unknown}; choose from {sorted(known)}")
+        primary = AgentCrew(tuple((n, known[n]) for n in names), policy=policy)
     model_cfg = config.get("model")
     if not model_cfg:
         return primary
@@ -283,7 +297,7 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
         store=store,
         pipeline=pipeline,
         universe=_universe(config),
-        signal=_signal(config),
+        signal=_signal(config, policy),
         alerts=_alerts(config, store),
         exit_policy=ExitPolicy(
             trail_fraction=None if day else Decimal("0.08"),
@@ -292,6 +306,14 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
         ),
         board=board,
         ledger=Ledger(Path(config.get("state", "state/trading.db"))),
+        watchdogs=default_watchdogs(),
+        # A stop order resting at Alpaca protects stock and ETF positions while the loop is
+        # down; Alpaca has no plain stop for crypto. "broker_stops": false turns it off.
+        broker_stops=(
+            frozenset({AssetClass.EQUITY, AssetClass.ETF})
+            if config.get("broker_stops", True)
+            else frozenset()
+        ),
     )
     return trader, config
 

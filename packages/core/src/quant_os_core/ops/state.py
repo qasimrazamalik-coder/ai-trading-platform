@@ -59,6 +59,7 @@ _CLOSED_TRADE_EXTRAS = (
     "planned_entry",  # the plan's entry price (what the simulator would have filled)
     "planned_exit",  # the price that triggered the exit
     "confidence",  # the plan's confidence, for calibration
+    "position_id",  # parts of one position sold in pieces share it ('' = one row per trade)
 )
 
 
@@ -238,6 +239,7 @@ class StateStore:
         planned_entry: Decimal | None = None,
         planned_exit: Decimal | None = None,
         confidence: Decimal | None = None,
+        position_id: str = "",
     ) -> None:
         def text(value: Decimal | None) -> str:
             return "" if value is None else str(value)
@@ -246,7 +248,8 @@ class StateStore:
             db.execute(
                 "INSERT INTO closed_trades(symbol, exit_time, profit_ratio, exit_reason, "
                 "quantity, entry_price, exit_price, cautious_profit_ratio, fees, planned_entry, "
-                "planned_exit, confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "planned_exit, confidence, position_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     trade.symbol,
                     _iso(trade.exit_time),
@@ -260,10 +263,17 @@ class StateStore:
                     text(planned_entry),
                     text(planned_exit),
                     text(confidence),
+                    position_id,
                 ),
             )
 
     def closed_trades(self, limit: int = 500) -> list[ClosedTrade]:
+        """Closed trades, oldest first, one per stored row.
+
+        A position sold in parts gives one trade per part. The protections read this view on
+        purpose: counting each part keeps them at least as strict as counting the position.
+        """
+
         with self._db() as db:
             rows = db.execute(
                 "SELECT symbol, exit_time, profit_ratio, exit_reason FROM closed_trades "
@@ -274,6 +284,46 @@ class StateStore:
             ClosedTrade(s, datetime.fromisoformat(t), Decimal(p), ExitReason(r))
             for s, t, p, r in reversed(rows)
         ]
+
+    def closed_positions(self, limit: int = 500) -> list[ClosedTrade]:
+        """Closed positions, oldest first: the parts of a position sold in pieces merged.
+
+        Profit is the quantity-weighted profit of the parts; the time is the last part's; the
+        exit reason is STOP_LOSS if any part was stopped out, else the last part's. ``limit``
+        counts positions. Used to grade analysts on the whole position.
+        """
+
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT symbol, exit_time, profit_ratio, exit_reason, quantity, position_id "
+                "FROM closed_trades ORDER BY id DESC LIMIT ?",
+                (limit * 20,),  # room for parts; trimmed to ``limit`` positions below
+            ).fetchall()
+        merged: dict[str, list[tuple[str, str, str, str, str]]] = {}
+        order: list[str] = []
+        for index, (symbol, when, profit, reason, qty, pid) in enumerate(reversed(rows)):
+            key = pid or f"row:{index}"
+            if key not in merged:
+                merged[key] = []
+                order.append(key)
+            merged[key].append((symbol, when, profit, reason, qty))
+        trades = []
+        for key in order:
+            parts = merged[key]
+            symbol, when, _, reason, _ = parts[-1]
+            if any(r == ExitReason.STOP_LOSS.value for _, _, _, r, _ in parts):
+                reason = ExitReason.STOP_LOSS.value
+            total = sum((Decimal(q) for *_, q in parts), Decimal(0))
+            if len(parts) == 1 or total <= 0:
+                profit = Decimal(parts[-1][2])
+            else:
+                weighted = sum((Decimal(p) * Decimal(q) for _, _, p, _, q in parts), Decimal(0))
+                profit = weighted / total
+            trades.append(
+                ClosedTrade(symbol, datetime.fromisoformat(when), profit, ExitReason(reason))
+            )
+        trades.sort(key=lambda t: t.exit_time)
+        return trades[-limit:] if limit > 0 else []
 
     def record_decision(
         self,

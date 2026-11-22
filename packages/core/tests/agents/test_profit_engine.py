@@ -51,7 +51,7 @@ def test_edge_filter_blocks_trades_that_lose_to_costs() -> None:
     crypto_rt = model.round_trip(AssetClass.CRYPTO)  # maker entry + taker exit
     assert crypto_rt == Decimal("0.0015") + Decimal("0.0025") + Decimal("0.0008")
     stock_rt = model.round_trip(AssetClass.EQUITY)
-    assert stock_rt == Decimal("0.0005")
+    assert stock_rt == Decimal("0.0005") + Decimal("0.0000206")  # spread, slip, SEC sell fee
     scalp = _plan("100", "99.7", "100.45", "0.6")  # edge 0.6*0.45-0.4*0.3 = 0.15%
     assert not check_edge(scalp, AssetClass.CRYPTO, model).accepted
     assert check_edge(scalp, AssetClass.EQUITY, model).accepted  # cheap venue, same idea

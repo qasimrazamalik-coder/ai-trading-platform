@@ -25,7 +25,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from functools import partial
 
 from quant_os_core.agents.board import AgentBoard, AnalystRole
@@ -35,16 +35,21 @@ from quant_os_core.agents.pipeline import EntryPipeline
 from quant_os_core.agents.profit_engine import CostModel, VenueCost
 from quant_os_core.agents.simulator import ExitPolicy
 from quant_os_core.agents.trade_plan import TradePlan
-from quant_os_core.backtesting.models import OrderSide, OrderStatus
+from quant_os_core.backtesting.models import OrderSide, OrderStatus, OrderType
 from quant_os_core.backtesting.slippage import BpsSlippageModel
 from quant_os_core.execution.broker import ExecutionBroker
-from quant_os_core.execution.models import AccountSnapshot, BrokerOrderState
+from quant_os_core.execution.models import (
+    AccountSnapshot,
+    BrokerOrderRequest,
+    BrokerOrderState,
+)
 from quant_os_core.instruments import AssetClass, Instrument
 from quant_os_core.ops.alerts import AlertSink
 from quant_os_core.ops.ledger import Ledger, record_fill_safely
-from quant_os_core.ops.orders import entry_order, exit_order
+from quant_os_core.ops.orders import client_order_id, entry_order, exit_order, tick
 from quant_os_core.ops.resilience import CircuitBreaker
 from quant_os_core.ops.state import StateStore
+from quant_os_core.ops.watchdogs import WatchContext, Watchdog, run_watchdogs
 from quant_os_core.risk_engine import ClosedTrade, ExitReason, RiskContext, RiskPosition
 from quant_os_core.shariah import CompanyFinancials, CryptoAsset, ShariahOrderContext
 
@@ -70,6 +75,12 @@ def _exit_key(symbol: str) -> str:
     """The working exit order for a symbol: JSON with its id, time, reason and trigger."""
 
     return f"exit_order:{symbol}"
+
+
+def _stop_key(symbol: str) -> str:
+    """The protective stop resting at the broker: JSON with its id, stop price and quantity."""
+
+    return f"stop_order:{symbol}"
 
 
 def _exit_seq_key(symbol: str) -> str:
@@ -106,8 +117,9 @@ def trade_result(
         gross = exit_price / entry - _ONE
         return TradeResult(gross, gross, _ZERO)
     entry_fee = venue.maker_fee if maker_entry else venue.taker_fee
+    exit_fee = venue.taker_fee + venue.sell_fee
     paid = entry * (_ONE + entry_fee)
-    received = exit_price * (_ONE - venue.taker_fee)
+    received = exit_price * (_ONE - exit_fee)
     cut = BpsSlippageModel(
         fixed_bps=venue.slippage * _BPS, half_spread_bps=venue.half_spread * _BPS
     )
@@ -117,10 +129,8 @@ def trade_result(
     worse_exit = cut.adjust(
         reference_price=exit_price, side=OrderSide.SELL, quantity=quantity, bar_volume=_ZERO
     )
-    cautious = (worse_exit * (_ONE - venue.taker_fee)) / (
-        worse_entry * (_ONE + venue.taker_fee)
-    ) - _ONE
-    fees = quantity * (entry * entry_fee + exit_price * venue.taker_fee)
+    cautious = (worse_exit * (_ONE - exit_fee)) / (worse_entry * (_ONE + venue.taker_fee)) - _ONE
+    fees = quantity * (entry * entry_fee + exit_price * exit_fee)
     return TradeResult(received / paid - _ONE, cautious, fees)
 
 
@@ -162,6 +172,10 @@ class PaperTrader:
         default_factory=lambda: CircuitBreaker("broker", failure_threshold=3)
     )
     ledger: Ledger | None = None  # trade and fee ledger; fills are recorded automatically
+    watchdogs: Sequence[Watchdog] = ()  # rule-based checks each step; see ops.watchdogs
+    # Asset classes that get a stop order resting at the broker (protects positions while the
+    # loop is down). Alpaca supports plain stops for stocks and ETFs, not for crypto.
+    broker_stops: frozenset[AssetClass] = frozenset()
     _exits: ExitManager = field(default_factory=ExitManager)
 
     # ---- helpers ----------------------------------------------------------------------
@@ -342,6 +356,16 @@ class PaperTrader:
             return
         if self.store.get_value(_exit_key(symbol)):  # a sell is already working
             return
+        if not self._cancel_stop(position, item, now, report):
+            self._alert(
+                "warning",
+                "exit waiting",
+                f"{symbol}: the broker stop is not cancelled yet; market sell held",
+                report,
+            )
+            return
+        if not self._holds(symbol):  # the broker stop sold everything first
+            return
         request = exit_order(
             symbol, item.instrument.instrument_id, position.quantity, trade.exit_time
         )
@@ -490,10 +514,11 @@ class PaperTrader:
             "sell",
             quantity,
             fill,
-            fee=quantity * fill * venue.taker_fee if venue is not None else _ZERO,
+            fee=quantity * fill * (venue.taker_fee + venue.sell_fee) if venue else _ZERO,
         )
-        # A position sold in parts writes one row per part. The protections then count it more
-        # than once (stricter, never looser); calibration counts each part too.
+        # A position sold in parts writes one row per part, all with the same position id;
+        # ``StateStore.closed_trades`` merges them back into one trade.
+        position_id = f"{symbol}@{position.entry_time.isoformat()}"
         closed = ClosedTrade(symbol, when, result.profit_ratio, reason)
         self.store.record_close(
             closed,
@@ -505,6 +530,7 @@ class PaperTrader:
             planned_entry=position.plan.entry_price,
             planned_exit=trigger,
             confidence=position.plan.confidence,
+            position_id=position_id,
         )
         remaining = position.quantity - quantity
         if remaining > self.quantity_tolerance:
@@ -513,8 +539,16 @@ class PaperTrader:
         else:
             self.store.remove_position(symbol)
             self.store.set_value(key, "")
-            if self.board is not None:  # grade the analysts who called this trade
-                self.board.grade_trade(symbol, position.entry_time, result.profit_ratio)
+            if self.board is not None:  # grade the analysts on the whole position
+                whole = next(
+                    (
+                        trade.profit_ratio
+                        for trade in reversed(self.store.closed_positions(50))
+                        if trade.symbol == symbol
+                    ),
+                    result.profit_ratio,
+                )
+                self.board.grade_trade(symbol, position.entry_time, whole)
         report.exits.append(symbol)
         self._alert(
             "info" if result.profit_ratio >= 0 else "warning",
@@ -523,6 +557,162 @@ class PaperTrader:
             f"cautious {result.cautious_profit_ratio:+.2%}, {reason.value})",
             report,
         )
+
+    # ---- protective stops resting at the broker ---------------------------------------
+    def _holds(self, symbol: str) -> bool:
+        return any(s.position.plan.symbol == symbol for s in self.store.open_positions())
+
+    def _wants_broker_stop(self, position: OpenPosition, asset: AssetClass, now: datetime) -> bool:
+        """Only for chosen asset classes, and never before settlement on the strict profile."""
+
+        if asset not in self.broker_stops:
+            return False
+        return position.earliest_exit is None or now >= position.earliest_exit
+
+    def _settle_stop(
+        self,
+        position: OpenPosition,
+        item: UniverseItem,
+        stop: Mapping[str, str],
+        state: BrokerOrderState,
+        now: datetime,
+        report: StepReport,
+    ) -> Decimal:
+        """Book what a broker stop sold. Returns the quantity sold by a stop still working."""
+
+        if state.status not in _FINAL:
+            return state.filled_quantity
+        symbol = position.plan.symbol
+        self.store.set_value(_stop_key(symbol), "")  # cleared first, as for market sells
+        filled = state.filled_quantity
+        if state.status is OrderStatus.FILLED and filled <= 0:  # filled, size not reported
+            filled = Decimal(stop["quantity"])
+        if filled > 0:
+            # Booked at the step's time: the broker's updated_at is the lookup time, later than
+            # ``now``, and the protections ignore trades after ``now`` (no cooldown otherwise).
+            pending = {
+                "cid": stop["cid"],
+                "submitted": now.isoformat(),
+                "exit_time": now.isoformat(),
+                "reason": ExitReason.STOP_LOSS.value,
+                "trigger": stop["stop"],
+            }
+            sold = min(filled, position.quantity)
+            self._finish_exit(position, item, pending, sold, state, report)
+        return _ZERO
+
+    def _refresh_stops(self, now: datetime, report: StepReport) -> dict[str, Decimal]:
+        """Book broker stops that fired; returns quantities sold by stops still working."""
+
+        sold: dict[str, Decimal] = {}
+        for stored in self.store.open_positions():
+            symbol = stored.position.plan.symbol
+            raw = self.store.get_value(_stop_key(symbol))
+            item = self.universe.get(symbol)
+            if not raw or item is None:
+                continue
+            stop = json.loads(raw)
+            try:
+                state = self.broker_breaker.call(partial(self.broker.order, stop["cid"]))
+            except Exception as exc:
+                self._alert("warning", "order lookup failed", f"{stop['cid']}: {exc!r}", report)
+                continue
+            if state is None:  # never reached the broker; placed again below
+                self.store.set_value(_stop_key(symbol), "")
+                continue
+            working = self._settle_stop(stored.position, item, stop, state, now, report)
+            if working > 0:
+                sold[symbol] = working
+        return sold
+
+    def _cancel_stop(
+        self, position: OpenPosition, item: UniverseItem, now: datetime, report: StepReport
+    ) -> bool:
+        """True when no broker stop can still sell this position (none, or cancelled for good).
+
+        A market sell must not go out while a stop for the same shares may still fire: the two
+        together would sell shares the bot no longer owns.
+        """
+
+        symbol = position.plan.symbol
+        raw = self.store.get_value(_stop_key(symbol))
+        if not raw:
+            return True
+        stop = json.loads(raw)
+        final = self._cancel_order(stop["cid"], report)
+        if final is None:  # the cancel failed; the broker may simply not have the order
+            try:
+                final = self.broker_breaker.call(partial(self.broker.order, stop["cid"]))
+            except Exception:
+                return False
+            if final is None:
+                self.store.set_value(_stop_key(symbol), "")
+                return True
+        if final.status not in _FINAL:
+            return False
+        self._settle_stop(position, item, stop, final, now, report)
+        return True
+
+    def _place_stops(
+        self,
+        now: datetime,
+        report: StepReport,
+        held: Mapping[str, Decimal],
+        mismatched: set[str],
+    ) -> None:
+        """Keep a stop sell at the broker for each position, at the position's current stop.
+
+        It protects the position while the loop is down. A trailed-up stop or a smaller
+        position replaces the order (cancel first, then a new one). The stop never covers more
+        than the broker holds (``held``, from this step's snapshot), and no stop is placed or
+        changed for a symbol whose quantity is in dispute: either could sell shares the bot
+        does not own. Stocks and ETFs get whole shares only, because Alpaca keeps a fractional
+        order for one day at most; the fraction is left to the loop's own stop.
+        """
+
+        for stored in self.store.open_positions():
+            position = stored.position
+            symbol = position.plan.symbol
+            item = self.universe.get(symbol)
+            if item is None or symbol in mismatched or self.store.get_value(_exit_key(symbol)):
+                continue
+            asset = item.instrument.asset_class
+            if not self._wants_broker_stop(position, asset, now):
+                continue
+            quantity = min(position.quantity, held.get(symbol, _ZERO))
+            if asset in {AssetClass.EQUITY, AssetClass.ETF}:
+                quantity = quantity.to_integral_value(rounding=ROUND_DOWN)
+            if quantity <= 0:
+                continue
+            stop_price = position.stop.quantize(tick(position.stop), rounding=ROUND_DOWN)
+            raw = self.store.get_value(_stop_key(symbol))
+            if raw:
+                current = json.loads(raw)
+                same_size = Decimal(current["quantity"]) == quantity
+                if Decimal(current["stop"]) >= stop_price and same_size:
+                    continue
+                if not self._cancel_stop(position, item, now, report) or not self._holds(symbol):
+                    continue
+            seq = int(self.store.get_value(_exit_seq_key(symbol)) or 0) + 1
+            request = BrokerOrderRequest(
+                client_order_id=f"{client_order_id(symbol, OrderSide.SELL, now)}-stop-{seq}",
+                instrument_id=item.instrument.instrument_id,
+                side=OrderSide.SELL,
+                quantity=quantity,
+                order_type=OrderType.STOP,
+                stop_price=stop_price,
+            )
+            record = {
+                "cid": request.client_order_id,
+                "stop": str(stop_price),
+                "quantity": str(quantity),
+            }
+            self.store.set_value(_exit_seq_key(symbol), str(seq))
+            self.store.set_value(_stop_key(symbol), json.dumps(record))  # before the submit
+            try:
+                self.broker_breaker.call(partial(self.broker.submit, request))
+            except Exception as exc:
+                self._alert("warning", "stop not placed", f"{symbol}: {exc!r}", report)
 
     # ---- the step ---------------------------------------------------------------------
     def step(self, now: datetime, bars: Mapping[str, Sequence[Bar]]) -> StepReport:
@@ -545,6 +735,7 @@ class PaperTrader:
                     self._open(item["plan"], final, now, report)
                 self.store.remove_pending(cid)
             if self.flatten_on_kill:
+                self._refresh_stops(now, report)
                 self._refresh_exits(now, report)
                 for stored in self.store.open_positions():
                     series = bars.get(stored.position.plan.symbol) or ()
@@ -559,6 +750,8 @@ class PaperTrader:
         if account is None:
             return report
         in_flight = self._refresh_pending(now, report)
+        for symbol, sold in self._refresh_stops(now, report).items():
+            in_flight[symbol] = in_flight.get(symbol, _ZERO) - sold
         for symbol, sold in self._refresh_exits(now, report).items():
             in_flight[symbol] = in_flight.get(symbol, _ZERO) - sold
         # Compare with a snapshot taken after the order lookups: an order that filled in between
@@ -567,7 +760,8 @@ class PaperTrader:
         if account is None:
             return report
         mismatched = self._reconcile(account, report, in_flight)
-        healthy = not mismatched
+        paused = self._watch(now, report)
+        healthy = not mismatched and not paused
 
         for stored in self.store.open_positions():
             position = stored.position
@@ -585,12 +779,45 @@ class PaperTrader:
         if healthy and self.broker_breaker.healthy:
             self._entries(now, bars, report)
             self._refresh_pending(now, report)  # instant fills become positions now
+        if self.broker_stops and self.broker_breaker.healthy and not report.unknown_state:
+            snapshot = self._account(report)
+            if snapshot is not None:
+                held = {p.instrument_id.symbol: p.quantity for p in snapshot.positions}
+                self._place_stops(now, report, held, mismatched)
 
         refreshed = self._account(report)
         if refreshed is not None:
             self.store.record_equity(now, refreshed.equity, refreshed.cash)
             self._daily_summary(now, refreshed, report)
         return report
+
+    def _tracked_order_ids(self) -> frozenset[str]:
+        ids = {item["client_order_id"] for item in self.store.pending()}
+        for stored in self.store.open_positions():
+            for key in (_exit_key, _stop_key):
+                raw = self.store.get_value(key(stored.position.plan.symbol))
+                if raw:
+                    ids.add(json.loads(raw)["cid"])
+        return frozenset(ids)
+
+    def _watch(self, now: datetime, report: StepReport) -> bool:
+        """Run the watchdogs; True when one of them pauses new entries for this step."""
+
+        if not self.watchdogs:
+            return False
+        context = WatchContext(
+            now=now,
+            store=self.store,
+            broker=self.broker,
+            pipeline=self.pipeline,
+            tracked_order_ids=self._tracked_order_ids(),
+            asset_classes={s: u.instrument.asset_class for s, u in self.universe.items()},
+        )
+        paused = False
+        for finding in run_watchdogs(self.watchdogs, context):
+            self._alert(finding.level, finding.watchdog, finding.message, report)
+            paused = paused or finding.pause_entries
+        return paused
 
     def _entries(
         self, now: datetime, bars: Mapping[str, Sequence[Bar]], report: StepReport
@@ -703,10 +930,19 @@ class PaperTrader:
         start = Decimal(self.store.get_value(f"sod:{now.date().isoformat()}") or account.equity)
         change = account.equity / start - Decimal("1") if start > 0 else Decimal("0")
         trades = [t for t in self.store.closed_trades(200) if t.exit_time.date() == now.date()]
+        cautious = [
+            Decimal(r["cautious_profit_ratio"])
+            for r in self.store.recent("closed_trades", 200)
+            if r["cautious_profit_ratio"]
+            and datetime.fromisoformat(r["exit_time"]).date() == now.date()
+        ]
+        caution = (
+            f", cautious mean trade {sum(cautious, _ZERO) / len(cautious):+.2%}" if cautious else ""
+        )
         self.alerts.send(
             "info",
             "daily summary",
-            f"equity {account.equity:.2f} ({change:+.2%}), trades closed today {len(trades)}, "
-            f"open positions {len(account.positions)}",
+            f"equity {account.equity:.2f} ({change:+.2%}), trades closed today {len(trades)}"
+            f"{caution}, open positions {len(account.positions)}",
         )
         self.store.set_value(key, "sent")

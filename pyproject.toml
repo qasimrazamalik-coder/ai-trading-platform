@@ -56,7 +56,7 @@ include = ["quant_os_core*"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers"
-testpaths = ["packages/core/tests", "tests"]
+testpaths = ["packages/core/tests", "tests", "apps/api/tests"]
 pythonpath = ["packages/core/src", "apps/api/src"]
 
 [tool.ruff]
