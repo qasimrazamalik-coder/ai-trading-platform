@@ -39,6 +39,14 @@
   dashboard. Crypto in conventional mode still needs a token profile, and leveraged or
   derivative tokens stay blocked by category or name. Recorded in GUARDRAILS.md.
 
+- Small-balance backtests of the bot itself (`ops/bot_backtest.py`): replays the real paper
+  decision path (core or breakout, Shariah gate in the configured mode, risk engine, edge
+  filter, exits) over `data/ohlc` with the in-memory broker at any starting balance, offline,
+  and saves every run (summary, closed trades, equity curve, `history.csv`).
+- `scripts/setup_alpaca.ps1` saves Alpaca paper keys from hidden input as user environment
+  variables after checking them (live keys refused); `scripts/run_backtest_and_paper.ps1`
+  backtests at $50 and $100, runs paper trading and saves the paper report.
+
 ### Fixed
 
 - Web terminal paper API: buys now pass the Shariah gate (screening data required), may not

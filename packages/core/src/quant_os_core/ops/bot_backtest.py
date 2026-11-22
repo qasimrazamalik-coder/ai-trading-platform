@@ -1,0 +1,329 @@
+"""Backtest the bot itself at a given starting balance, and keep every run for learning.
+
+    python -m quant_os_core.ops.bot_backtest --config paper_core.json --cash 50 100
+
+It replays the real decision path that paper trading uses (``run_paper.build_trader``: the
+signal or the diversified core, the Shariah gate in the configured mode, protections, the
+risk engine, the edge-over-cost filter, exits and fees) over the daily bars in ``data/ohlc``,
+with the in-memory :class:`~quant_os_core.execution.broker.PaperBroker` in place of Alpaca.
+It is offline: no broker or market-data calls, and no keys are needed.
+
+Execution model, kept cautious: every fund is marked at the day's close, orders fill at that
+close moved 5 bp against the trade, and stops are checked on closes (a stop hit during the
+day exits at the close, not at the stop). Analyst seats on the agent board are empty, so the
+council gives no opinion.
+
+Every run is saved under ``--out`` (default ``reports/backtests``):
+
+* ``<run>/<strategy>_<cash>.json`` - the summary, the settings used and the closed trades;
+* ``<run>/<strategy>_<cash>_equity.csv`` - the daily equity curve;
+* ``history.csv`` - one row per run, appended, so runs can be compared over time and against
+  paper trading (``ops.report`` reads the paper side from the state file).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import sys
+import tempfile
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from quant_os_core.agents.exits import Bar
+from quant_os_core.execution.broker import PaperBroker
+
+WARMUP = 200  # bars before the first step: indicators need history
+LOOKBACK = 260  # bars handed to the bot each step (about the live 320 calendar days)
+HISTORY_FIELDS = (
+    "run_at",
+    "config",
+    "strategy",
+    "shariah_mode",
+    "cash",
+    "start",
+    "end",
+    "years",
+    "final_equity",
+    "total_return",
+    "cagr",
+    "max_drawdown",
+    "orders",
+    "closed_trades",
+    "win_rate",
+    "cautious_mean_trade",
+)
+
+
+@dataclass(slots=True)
+class BacktestResult:
+    strategy: str
+    shariah_mode: str
+    cash: Decimal
+    start: datetime
+    end: datetime
+    final_equity: Decimal
+    max_drawdown: Decimal
+    orders: int
+    blocked: dict[str, int]
+    closed_trades: list[dict[str, Any]]
+    equity: list[tuple[datetime, Decimal]] = field(repr=False)
+    buy_and_hold: dict[str, float]
+
+    @property
+    def years(self) -> float:
+        return (self.end - self.start).days / 365.25
+
+    @property
+    def total_return(self) -> Decimal:
+        return self.final_equity / self.cash - 1
+
+    @property
+    def cagr(self) -> float:
+        if self.years <= 0 or self.final_equity <= 0:
+            return 0.0
+        growth: float = float(self.final_equity / self.cash) ** (1 / self.years)
+        return growth - 1
+
+    @property
+    def win_rate(self) -> float | None:
+        if not self.closed_trades:
+            return None
+        wins = sum(1 for t in self.closed_trades if Decimal(t["profit_ratio"]) > 0)
+        return wins / len(self.closed_trades)
+
+    @property
+    def cautious_mean_trade(self) -> Decimal | None:
+        values = [
+            Decimal(t["cautious_profit_ratio"])
+            for t in self.closed_trades
+            if t.get("cautious_profit_ratio")
+        ]
+        return sum(values, Decimal(0)) / len(values) if values else None
+
+    def summary(self) -> dict[str, Any]:
+        def pct(value: float | Decimal | None) -> str:
+            return "n/a" if value is None else f"{float(value):+.2%}"
+
+        return {
+            "strategy": self.strategy,
+            "shariah_mode": self.shariah_mode,
+            "cash": str(self.cash),
+            "start": self.start.date().isoformat(),
+            "end": self.end.date().isoformat(),
+            "years": round(self.years, 2),
+            "final_equity": f"{self.final_equity:.2f}",
+            "total_return": pct(self.total_return),
+            "cagr": pct(self.cagr),
+            "max_drawdown": f"{float(self.max_drawdown):.2%}",
+            "orders": self.orders,
+            "closed_trades": len(self.closed_trades),
+            "win_rate": "n/a" if self.win_rate is None else f"{self.win_rate:.0%}",
+            "cautious_mean_trade": pct(self.cautious_mean_trade),
+            "blocked": self.blocked,
+            "buy_and_hold": {s: f"{v:+.1%}" for s, v in self.buy_and_hold.items()},
+        }
+
+
+def _strategy_name(config: Mapping[str, Any]) -> str:
+    if config.get("strategy") == "core":
+        return f"core-{(config.get('core') or {}).get('gate', 'cost_guard')}"
+    if config.get("agents"):
+        return "agents-" + "-".join(config["agents"])
+    return str(config.get("signal") or "donchian")
+
+
+def replay(
+    config: Mapping[str, Any],
+    history: Mapping[str, Sequence[Bar]],
+    cash: Decimal,
+    *,
+    fee_rate: Decimal = Decimal("0"),
+    slippage_bps: Decimal = Decimal("5"),
+    start: datetime | None = None,
+) -> BacktestResult:
+    """Run the bot over ``history`` (symbol -> daily bars, oldest first) from ``cash``."""
+
+    from quant_os_core.ops.run_paper import build_trader, shariah_mode
+
+    # build_trader constructs its Alpaca adapter, which wants keys. The adapter is replaced
+    # by the in-memory broker below before any call, so placeholders are enough and nothing
+    # reaches the network; real keys, if set, are left untouched and unused.
+    names = ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY")
+    saved = {name: os.environ.get(name) for name in names}
+    for name in names:
+        os.environ.setdefault(name, "offline-backtest")
+    scratch = Path(tempfile.mkdtemp(prefix="bot-backtest-"))
+    run_config = {
+        **config,
+        "alerts": {},
+        "state": str(scratch / "state.db"),
+        "board": str(scratch / "board.db"),
+    }
+    try:
+        trader, _ = build_trader(run_config)
+    finally:  # the placeholders never outlive the build
+        for name, prior in saved.items():
+            if prior is None:
+                os.environ.pop(name, None)
+    broker = PaperBroker(initial_cash=cash, fee_rate=fee_rate, slippage_bps=slippage_bps)
+    trader.broker = broker
+    # Alerts go to the scratch state log only: a backtest must not message your phone or
+    # webhooks (and waiting on them would make it crawl).
+    from quant_os_core.ops.alerts import StoreSink
+
+    trader.alerts = StoreSink(trader.store)
+    symbols = [s for s in trader.universe if history.get(s)]
+    if not symbols:
+        raise ValueError("no bars for any symbol in the config's universe")
+    first_common = max(history[s][0].time for s in symbols)
+    dates = sorted({b.time for s in symbols for b in history[s] if b.time >= first_common})
+    position = {s: 0 for s in symbols}
+    equity: list[tuple[datetime, Decimal]] = []
+    blocked: Counter[str] = Counter()
+    orders = 0
+    for i, day in enumerate(dates):
+        bars: dict[str, Sequence[Bar]] = {}
+        for s in symbols:
+            series = history[s]
+            while position[s] + 1 < len(series) and series[position[s] + 1].time <= day:
+                position[s] += 1
+            if series[position[s]].time > day:
+                continue
+            bars[s] = series[max(0, position[s] - LOOKBACK + 1) : position[s] + 1]
+            broker.update_mark(trader.universe[s].instrument.instrument_id, bars[s][-1].close)
+        if i < WARMUP or (start is not None and day < start):
+            continue
+        report = trader.step(day + timedelta(hours=21), bars)  # after the US close
+        orders += len(report.entries_submitted) + len(report.exits)
+        for reason in report.blocked.values():
+            blocked[str(reason)] += 1
+        equity.append((day, broker.account().equity))
+    if not equity:
+        raise ValueError("not enough history: need more than the warm-up of daily bars")
+    peak, worst = Decimal(0), Decimal(0)
+    for _, value in equity:
+        peak = max(peak, value)
+        if peak > 0:
+            worst = max(worst, (peak - value) / peak)
+    first, last = equity[0][0], equity[-1][0]
+    held = {}
+    for s in symbols:
+        window = [b for b in history[s] if first <= b.time <= last]
+        if window:
+            held[s] = float(window[-1].close / window[0].close - 1)
+    return BacktestResult(
+        strategy=_strategy_name(config),
+        shariah_mode=shariah_mode(dict(config)),
+        cash=cash,
+        start=first,
+        end=last,
+        final_equity=equity[-1][1],
+        max_drawdown=worst,
+        orders=orders,
+        blocked=dict(blocked.most_common()),
+        closed_trades=list(reversed(trader.store.recent("closed_trades", 100_000))),
+        equity=equity,
+        buy_and_hold=held,
+    )
+
+
+def load_history(symbols: Sequence[str], data: Path) -> dict[str, list[Bar]]:
+    from quant_os_core.ops.run_paper import load_csv_bars
+
+    out: dict[str, list[Bar]] = {}
+    for symbol in symbols:
+        path = data / f"{symbol.replace('/', '-')}.csv"
+        if path.exists():
+            out[symbol] = load_csv_bars(path)
+    return out
+
+
+def save(result: BacktestResult, config_path: Path, out: Path, run_at: datetime) -> Path:
+    """Write the run's files and append it to ``history.csv``; returns the summary path."""
+
+    folder = out / run_at.strftime("%Y-%m-%d_%H%M%S")
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{result.strategy}_{result.cash}"
+    summary = folder / f"{stem}.json"
+    summary.write_text(
+        json.dumps(
+            {
+                "run_at": run_at.isoformat(),
+                "config": str(config_path),
+                "summary": result.summary(),
+                "closed_trades": result.closed_trades,
+            },
+            indent=2,
+            default=str,
+        ),
+        "utf-8",
+    )
+    with (folder / f"{stem}_equity.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["date", "equity"])
+        writer.writerows((d.date().isoformat(), f"{v:.2f}") for d, v in result.equity)
+    history = out / "history.csv"
+    new = not history.exists()
+    row = result.summary()
+    with history.open("a", newline="", encoding="utf-8") as handle:
+        rows = csv.DictWriter(handle, fieldnames=HISTORY_FIELDS, extrasaction="ignore")
+        if new:
+            rows.writeheader()
+        rows.writerow({**row, "run_at": run_at.isoformat(), "config": str(config_path)})
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Backtest the bot at a starting balance")
+    parser.add_argument("--config", type=Path, default=Path("paper_core.json"))
+    parser.add_argument("--cash", nargs="+", default=["50", "100"], help="starting balances")
+    parser.add_argument("--data", type=Path, default=Path("data/ohlc"), help="daily bar CSVs")
+    parser.add_argument("--out", type=Path, default=Path("reports/backtests"))
+    parser.add_argument("--signal", choices=("donchian", "forecast"), help="override the signal")
+    parser.add_argument(
+        "--breakout", action="store_true", help="run the trade-plan loop instead of the core"
+    )
+    parser.add_argument("--slippage-bps", default="5")
+    parser.add_argument("--fee-rate", default="0", help="per side; Alpaca stocks are 0")
+    args = parser.parse_args(argv)
+    from quant_os_core.ops.run_paper import apply_settings
+    from quant_os_core.ops.settings_store import settings_path_for
+
+    raw = json.loads(args.config.read_text("utf-8"))
+    config = apply_settings(
+        raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
+    )
+    if args.breakout:
+        config = {k: v for k, v in config.items() if k not in ("strategy", "core")}
+    if args.signal:
+        config["signal"] = args.signal
+    symbols = [str(row["symbol"]) for row in config.get("universe") or []]
+    history = load_history(symbols, args.data)
+    missing = sorted(set(symbols) - set(history))
+    if missing:
+        print(f"no bars in {args.data} for {missing}; they are left out", file=sys.stderr)
+    run_at = datetime.now(UTC)
+    for raw_cash in args.cash:
+        result = replay(
+            config,
+            history,
+            Decimal(raw_cash),
+            fee_rate=Decimal(args.fee_rate),
+            slippage_bps=Decimal(args.slippage_bps),
+        )
+        path = save(result, args.config, args.out, run_at)
+        print(json.dumps(result.summary(), default=str))
+        print(f"saved {path}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

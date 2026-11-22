@@ -16,6 +16,34 @@ Everything here runs on paper money. Live trading stays disabled behind the two-
    - `day_trading`: `true` switches to intraday limits, flatten-before-close and `5Min` bars
      (also set `timeframe` and `interval_minutes`, e.g. `"5Min"` and `5`).
 
+### 1b. Keys, small-balance backtests and paper trading in two commands
+
+```powershell
+.\scripts\setup_alpaca.ps1
+.\scripts\run_backtest_and_paper.ps1
+```
+
+`setup_alpaca.ps1` asks for your paper key ID and secret (hidden input), refuses live keys,
+checks them against the Alpaca paper API and saves them as user environment variables.
+`run_backtest_and_paper.ps1` backtests the core and the breakout loop at $50 and $100
+(`-Cash` to change), then runs one paper step and saves its report. Use `-Paper loop` to keep
+it running, or `-Paper none` to backtest only.
+
+To paper trade a small account for real, reset the Alpaca paper balance to $50 or $100 in the
+Alpaca dashboard first: the bot sizes every trade from the account's equity.
+
+What is kept for learning:
+
+- `reports/backtests/<time>/` - each backtest's summary, settings, closed trades and equity
+  curve; `reports/backtests/history.csv` - one row per run, to compare runs over time;
+- the state file (`state/core.db` or `state/trading.db`) - every paper fill, decision, closed
+  trade (net and cautious profit, planned prices, confidence) and equity snapshot;
+- `reports/paper/<date>.md` - the paper report saved by each run.
+
+The weekly report compares paper fills with the plan and shows calibration; the core tuner
+(`python -m quant_os_core.ml.core_tuner --csv data/halal_prices.csv`) replays the core's
+settings and proposes a better one only through the promotion gate.
+
 ## 2. Run
 
 ```bash
