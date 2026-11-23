@@ -13,6 +13,13 @@ from quant_os_core.instruments import AssetClass
 
 @dataclass(frozen=True, slots=True)
 class AdapterCapability:
+    """What an adapter supports.
+
+    Any adapter with ``live_trading=True`` must subclass ``LiveAdapterBase`` from
+    ``quant_os_core.execution.live_wall`` so every order passes the live wall, which refuses
+    non-spot, short and margin orders regardless of settings.
+    """
+
     adapter_id: str
     markets: tuple[AssetClass, ...]
     market_data: bool
