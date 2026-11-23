@@ -1,4 +1,12 @@
-"""Single-instance lock: a pid file created atomically, reclaimed when its owner is gone."""
+"""Single-instance lock backed by an OS-level file lock held for the process lifetime.
+
+The OS drops the lock when the holder exits or crashes, so no stale-pid reclaim logic is
+needed for correctness. The holder's pid is written into the file only for the
+"already running (pid N)" message.
+
+On Windows the lock covers one byte at `_LOCK_OFFSET`, past the pid text, because byte
+ranges locked with `msvcrt.locking` cannot be read by other processes.
+"""
 
 from __future__ import annotations
 
@@ -7,86 +15,83 @@ import os
 import sys
 from pathlib import Path
 
-_STILL_ACTIVE = 259
-_ERROR_ACCESS_DENIED = 5
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_LOCK_OFFSET = 1024
 
 
 class EngineAlreadyRunning(RuntimeError):
     def __init__(self, pid: int) -> None:
-        super().__init__(f"engine already running (pid {pid})")
+        message = f"engine already running (pid {pid})" if pid else "engine already running"
+        super().__init__(message)
         self.pid = pid
 
 
-def _pid_alive_windows(pid: int) -> bool:
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        # Access denied still means the process exists.
-        return bool(ctypes.get_last_error() == _ERROR_ACCESS_DENIED)
-    try:
-        code = wintypes.DWORD()
-        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return True
-        return code.value == _STILL_ACTIVE
-    finally:
-        kernel32.CloseHandle(handle)
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
+def _try_lock(fd: int) -> bool:
     if sys.platform == "win32":
-        return _pid_alive_windows(pid)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
+        import msvcrt
+
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
         return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
     return True
 
 
-def _read_pid(path: Path) -> int | None:
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    with contextlib.suppress(OSError):
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _read_pid(path: Path) -> int:
     try:
         return int(path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
-        return None
+        return 0
 
 
 class EngineLock:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._held = False
+        self._fd: int | None = None
 
     def acquire(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        for _ in range(2):
-            try:
-                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                pid = _read_pid(self.path)
-                if pid is not None and _pid_alive(pid):
-                    raise EngineAlreadyRunning(pid) from None
-                with contextlib.suppress(FileNotFoundError):
-                    self.path.unlink()  # stale or unreadable: reclaim and retry once
-                continue
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(str(os.getpid()))
-            self._held = True
+        if self._fd is not None:
             return
-        pid = _read_pid(self.path)
-        raise EngineAlreadyRunning(pid if pid is not None else 0)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT)
+        if not _try_lock(fd):
+            os.close(fd)
+            raise EngineAlreadyRunning(_read_pid(self.path))
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.ftruncate(fd, 0)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except OSError:
+            _unlock(fd)
+            os.close(fd)
+            raise
+        self._fd = fd
 
     def release(self) -> None:
-        if self._held and _read_pid(self.path) == os.getpid():
-            with contextlib.suppress(FileNotFoundError):
-                self.path.unlink()
-        self._held = False
+        # The file stays on disk: unlinking a lock file races with a concurrent acquirer.
+        if self._fd is None:
+            return
+        _unlock(self._fd)
+        os.close(self._fd)
+        self._fd = None
