@@ -22,6 +22,7 @@ from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, Inst
 from quant_os_core.risk_engine import ProtectionManager, RiskContext, RiskEngine
 from quant_os_core.shariah import (
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahOrderContext,
     ShariahProfile,
@@ -86,7 +87,9 @@ def test_pipeline_edge_stage_blocks_before_shariah() -> None:
         instrument=instrument,
         financials=None,
         crypto_asset=CryptoAsset("BTC", "layer1"),
-        account=ShariahOrderContext(owned_quantity=Decimal("0"), free_cash=Decimal("50")),
+        account=ShariahOrderContext(
+            owned_quantity=Decimal("0"), free_cash=Decimal("50"), destination=Destination.LIVE
+        ),
         risk_context=RiskContext(
             equity=Decimal("50"),
             peak_equity=Decimal("50"),

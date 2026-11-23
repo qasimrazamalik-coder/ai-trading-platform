@@ -29,6 +29,7 @@ from quant_os_core.risk_engine import ProtectionManager, RiskContext, RiskEngine
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahOrderContext,
     ShariahProfile,
@@ -354,7 +355,9 @@ class BoardTools:
             instrument=instrument,
             financials=self._financials(args),
             crypto_asset=crypto,
-            account=ShariahOrderContext(owned_quantity=Decimal("0"), free_cash=equity),
+            account=ShariahOrderContext(
+                owned_quantity=Decimal("0"), free_cash=equity, destination=Destination.LIVE
+            ),
             risk_context=RiskContext(
                 equity=equity,
                 peak_equity=equity,

@@ -46,7 +46,7 @@ from quant_os_core.ops.paper_loop import StepReport, UniverseItem
 from quant_os_core.ops.resilience import CircuitBreaker
 from quant_os_core.ops.state import StateStore
 from quant_os_core.risk_engine import ProtectionManager, RiskContext, RiskEngine, RiskPosition
-from quant_os_core.shariah import ShariahGate, ShariahOrderContext
+from quant_os_core.shariah import Destination, ShariahGate, ShariahOrderContext
 from quant_os_core.strategies.diversified_core import (
     CoreMode,
     RebalanceOrder,
@@ -368,7 +368,10 @@ class CoreRebalancer:
             quantity=quantity,
             notional=quantity * prices[order.symbol],
             context=ShariahOrderContext(
-                owned_quantity=owned, free_cash=Decimal(0), settled_quantity=owned
+                owned_quantity=owned,
+                free_cash=Decimal(0),
+                destination=Destination.BROKER_PAPER,
+                settled_quantity=owned,
             ),
             financials=item.financials,
             crypto_asset=item.crypto_asset,
@@ -407,7 +410,9 @@ class CoreRebalancer:
             quantity=quantity,
             notional=quantity * price,
             context=ShariahOrderContext(
-                owned_quantity=held.get(symbol, Decimal(0)), free_cash=max(cash_left, Decimal(0))
+                owned_quantity=held.get(symbol, Decimal(0)),
+                free_cash=max(cash_left, Decimal(0)),
+                destination=Destination.BROKER_PAPER,
             ),
             financials=item.financials,
             crypto_asset=item.crypto_asset,

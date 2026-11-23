@@ -25,6 +25,7 @@ from quant_os_core.ops.state import StateStore
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahOrderContext,
     ShariahProfile,
@@ -58,7 +59,9 @@ BANK = CompanyFinancials(
     tangible_assets=Decimal("10"),
     shares_outstanding=Decimal("10"),
 )
-CASH = ShariahOrderContext(owned_quantity=Decimal("0"), free_cash=Decimal("1000"))
+CASH = ShariahOrderContext(
+    owned_quantity=Decimal("0"), free_cash=Decimal("1000"), destination=Destination.LIVE
+)
 
 
 def _buy(gate: ShariahGate, instrument: Instrument, **kw: object):  # type: ignore[no-untyped-def]
@@ -96,7 +99,10 @@ def test_conventional_mode_still_blocks_derivatives_margin_shorts_and_leverage()
     assert not _buy(gate, _instrument("BULL", AssetClass.CRYPTO), crypto_asset=leveraged).allowed
     stock = _instrument("BANK", AssetClass.EQUITY)
     margin = ShariahOrderContext(
-        owned_quantity=Decimal("0"), free_cash=Decimal("1000"), margin_enabled=True
+        owned_quantity=Decimal("0"),
+        free_cash=Decimal("1000"),
+        margin_enabled=True,
+        destination=Destination.LIVE,
     )
     assert (
         gate.check_order(

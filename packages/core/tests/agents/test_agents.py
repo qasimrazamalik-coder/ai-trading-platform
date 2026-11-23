@@ -26,6 +26,7 @@ from quant_os_core.risk_engine import (
 )
 from quant_os_core.shariah import (
     CompanyFinancials,
+    Destination,
     ShariahGate,
     ShariahOrderContext,
     halal_risk_limits,
@@ -151,7 +152,9 @@ def _call(
         _plan(),
         instrument=instrument,
         financials=financials,
-        account=ShariahOrderContext(owned_quantity=Decimal("0"), free_cash=Decimal("50")),
+        account=ShariahOrderContext(
+            owned_quantity=Decimal("0"), free_cash=Decimal("50"), destination=Destination.LIVE
+        ),
         risk_context=RiskContext(
             equity=Decimal("50"),
             peak_equity=Decimal("50"),

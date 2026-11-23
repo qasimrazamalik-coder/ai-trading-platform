@@ -27,6 +27,7 @@ from quant_os_core.risk_engine import ClosedTrade, ProtectionManager, RiskContex
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahOrderContext,
     halal_risk_limits,
@@ -66,7 +67,9 @@ def _context(plan: TradePlan, asset_class: AssetClass = AssetClass.EQUITY) -> De
     return DecisionContext(
         instrument=_instrument(plan.symbol, asset_class),
         financials=financials,
-        account=ShariahOrderContext(owned_quantity=Decimal("0"), free_cash=Decimal("500")),
+        account=ShariahOrderContext(
+            owned_quantity=Decimal("0"), free_cash=Decimal("500"), destination=Destination.LIVE
+        ),
         risk_context=RiskContext(
             equity=Decimal("500"),
             peak_equity=Decimal("500"),

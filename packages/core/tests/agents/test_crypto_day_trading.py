@@ -23,6 +23,7 @@ from quant_os_core.market_data.free_sources import AlpacaBars, AlpacaCryptoBars
 from quant_os_core.risk_engine import ExitReason, ProtectionManager, RiskEngine
 from quant_os_core.shariah import (
     CryptoAsset,
+    Destination,
     Madhhab,
     ShariahGate,
     ShariahOrderContext,
@@ -49,7 +50,11 @@ def _instrument(asset: AssetClass, kind: InstrumentType = InstrumentType.SPOT) -
 
 
 def _ctx(**kw: Decimal | None) -> ShariahOrderContext:
-    base: dict[str, Decimal | None] = {"owned_quantity": Decimal("0"), "free_cash": Decimal("1000")}
+    base: dict[str, Decimal | Destination | None] = {
+        "owned_quantity": Decimal("0"),
+        "free_cash": Decimal("1000"),
+        "destination": Destination.LIVE,
+    }
     base.update(kw)
     return ShariahOrderContext(**base)  # type: ignore[arg-type]
 

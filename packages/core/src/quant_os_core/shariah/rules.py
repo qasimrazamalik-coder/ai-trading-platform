@@ -18,6 +18,15 @@ from quant_os_core.instruments import AssetClass, Instrument, InstrumentType
 from quant_os_core.risk_engine import RiskLimits
 
 
+class Destination(StrEnum):
+    """Where an order would go. Only ``LIVE`` is real money."""
+
+    BACKTEST = "backtest"
+    SIM_PAPER = "sim_paper"
+    BROKER_PAPER = "broker_paper"
+    LIVE = "live"
+
+
 class Madhhab(StrEnum):
     """Compliance profile presets. Names describe scholarly positions, not people."""
 
@@ -114,6 +123,23 @@ class ShariahProfile:
     owner_approved_funds: frozenset[str] = field(default_factory=frozenset)
     # False only for the owner's conventional (non-halal) mode; see ``conventional``.
     halal: bool = True
+    # True only for the owner's unrestricted mode: every rule is relaxed off ``LIVE``.
+    unrestricted: bool = False
+
+    @classmethod
+    def unrestricted_mode(cls) -> ShariahProfile:
+        """Non-halal research mode: derivatives, shorts and margin in backtest and paper only.
+
+        The gate relaxes every rule when the destination is not ``Destination.LIVE``. On
+        ``LIVE`` it behaves exactly like :meth:`conventional`.
+        """
+
+        return cls(
+            madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO,
+            allow_pre_settlement_resale=True,
+            halal=False,
+            unrestricted=True,
+        )
 
     @classmethod
     def conventional(cls) -> ShariahProfile:
@@ -194,6 +220,7 @@ class ShariahOrderContext:
 
     owned_quantity: Decimal
     free_cash: Decimal
+    destination: Destination
     margin_enabled: bool = False
     financing_charge_rate: Decimal = Decimal("0")
     venue_licensed: bool = True
@@ -201,6 +228,7 @@ class ShariahOrderContext:
 
 
 _ALLOW = ShariahDecision(True, "OK", "passes all applicable Shariah rules")
+_UNRESTRICTED = ShariahDecision(True, "UNR", "unrestricted mode: not halal, never live")
 
 
 class ShariahGate:
@@ -209,7 +237,14 @@ class ShariahGate:
     def __init__(self, profile: ShariahProfile | None = None) -> None:
         self.profile = profile or ShariahProfile()
 
-    def check_instrument(self, instrument: Instrument) -> ShariahDecision:
+    def _relaxed(self, destination: Destination) -> bool:
+        return self.profile.unrestricted and destination is not Destination.LIVE
+
+    def check_instrument(
+        self, instrument: Instrument, destination: Destination = Destination.LIVE
+    ) -> ShariahDecision:
+        if self._relaxed(destination):
+            return _UNRESTRICTED
         if instrument.instrument_type in BLOCKED_INSTRUMENT_TYPES:
             return ShariahDecision(
                 False, "R2", f"{instrument.instrument_type} contracts are not permissible"
@@ -281,7 +316,9 @@ class ShariahGate:
         financials: CompanyFinancials | None = None,
         crypto_asset: CryptoAsset | None = None,
     ) -> ShariahDecision:
-        instrument_decision = self.check_instrument(instrument)
+        if self._relaxed(context.destination):
+            return _UNRESTRICTED
+        instrument_decision = self.check_instrument(instrument, context.destination)
         # Selling an already-owned asset to exit is always allowed, even if it was delisted
         # from the compliant list; buying more is not.
         exiting_owned = is_sell and quantity <= context.owned_quantity

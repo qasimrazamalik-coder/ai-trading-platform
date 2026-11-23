@@ -15,6 +15,7 @@ from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, Inst
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahOrderContext,
     ShariahProfile,
@@ -148,7 +149,9 @@ class PaperTradingSession:
             quantity=request.quantity,
             notional=notional,
             context=ShariahOrderContext(
-                owned_quantity=held, free_cash=max(account.cash - committed, Decimal("0"))
+                owned_quantity=held,
+                free_cash=max(account.cash - committed, Decimal("0")),
+                destination=Destination.BROKER_PAPER,
             ),
             financials=screened.financials,
             crypto_asset=screened.crypto_asset,

@@ -51,7 +51,7 @@ from quant_os_core.ops.resilience import CircuitBreaker
 from quant_os_core.ops.state import StateStore
 from quant_os_core.ops.watchdogs import WatchContext, Watchdog, run_watchdogs
 from quant_os_core.risk_engine import ClosedTrade, ExitReason, RiskContext, RiskPosition
-from quant_os_core.shariah import CompanyFinancials, CryptoAsset, ShariahOrderContext
+from quant_os_core.shariah import CompanyFinancials, CryptoAsset, Destination, ShariahOrderContext
 
 Signal = Callable[[str, Sequence[Bar]], TradePlan | None]
 DEFAULT_REVIEW_ROLES = (
@@ -846,7 +846,9 @@ class PaperTrader:
                 financials=item.financials,
                 crypto_asset=item.crypto_asset,
                 account=ShariahOrderContext(
-                    owned_quantity=Decimal("0"), free_cash=account.buying_power
+                    owned_quantity=Decimal("0"),
+                    free_cash=account.buying_power,
+                    destination=Destination.BROKER_PAPER,
                 ),
                 risk_context=RiskContext(
                     equity=equity,
