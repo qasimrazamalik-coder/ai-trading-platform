@@ -110,3 +110,71 @@ def test_rebalance_drops_dust_orders_and_rejects_leverage() -> None:
         rebalance_orders({"A": Decimal("1")}, {}, Decimal("-1"))
     with pytest.raises(ValueError):
         RebalanceOrder("A", "short", Decimal("1"))
+
+
+def _six() -> dict[str, list[float]]:
+    vols = (0.002, 0.01, 0.012, 0.015, 0.018, 0.02)  # one very calm fund dominates
+    return {f"F{i}": _walk(10 + i, vol=v, drift=0.0005) for i, v in enumerate(vols)}
+
+
+def test_capped_weight_goes_to_the_other_funds_not_cash() -> None:
+    plain = target_weights(_six(), CoreMode.GROWTH)
+    assert plain["F0"] > Decimal("0.5")  # the calm fund would take most of the book
+    capped = target_weights(_six(), CoreMode.GROWTH, max_weight=0.19)
+    assert all(w <= Decimal("0.19") for w in capped.values())
+    assert sum(capped.values()) >= Decimal("0.999") * min(Decimal(1), 6 * Decimal("0.19"))
+    # the order of the others is kept: calmer still gets at least as much
+    assert capped["F1"] >= capped["F5"]
+
+
+def test_equal_weighting_and_cap_never_lever_or_revive_cash_funds() -> None:
+    equal = target_weights(_six(), CoreMode.GROWTH, weighting="equal")
+    assert len(set(equal.values())) == 1 and Decimal("0.99") <= sum(equal.values()) <= 1
+    up = [100.0 + i * 0.5 for i in range(260)]
+    down = [230.0 - i * 0.5 for i in range(260)]
+    capped = target_weights(
+        {"UP": up, "DOWN": down}, CoreMode.DEFENSIVE, weighting="equal", max_weight=0.3
+    )
+    assert capped["DOWN"] == 0 and capped["UP"] == Decimal("0.3")  # the rest stays cash
+    with pytest.raises(ValueError):
+        target_weights(_six(), weighting="carry")
+    with pytest.raises(ValueError):
+        target_weights(_six(), max_weight=1.5)
+
+
+def test_momentum_weights_follow_six_month_gains_and_hold_cash_otherwise() -> None:
+    n = 260
+    fast = [100.0 * (1.002**i) for i in range(n)]
+    slow = [100.0 * (1.0005**i) for i in range(n)]
+    falling = [100.0 * (0.999**i) for i in range(n)]
+    w = target_weights(
+        {"FAST": fast, "SLOW": slow, "DOWN": falling}, CoreMode.GROWTH, weighting="momentum"
+    )
+    assert w["DOWN"] == 0 and w["FAST"] > 3 * w["SLOW"]
+    assert Decimal("0.999") <= sum(w.values()) <= 1
+    cash = target_weights({"DOWN": falling}, CoreMode.GROWTH, weighting="momentum")
+    assert cash == {"DOWN": Decimal(0)}
+
+
+def test_symbol_caps_keep_a_small_crypto_sleeve() -> None:
+    closes = {
+        "BTC/USD": [100.0 * (1.004**i) for i in range(260)],
+        "FUND": [100.0 * (1.001**i) for i in range(260)],
+    }
+    w = target_weights(closes, CoreMode.GROWTH, weighting="momentum", symbol_caps={"BTC/USD": 0.10})
+    assert w["BTC/USD"] == Decimal("0.1")  # capped; the excess goes to FUND
+    assert w["FUND"] == Decimal("0.9")
+
+
+def test_top_momentum_holds_the_best_risers_equally() -> None:
+    n = 260
+    closes = {
+        "A": [100.0 * 1.003**i for i in range(n)],
+        "B": [100.0 * 1.002**i for i in range(n)],
+        "C": [100.0 * 1.001**i for i in range(n)],
+        "D": [100.0 * 0.999**i for i in range(n)],
+    }
+    w = target_weights(closes, CoreMode.GROWTH, weighting="top_momentum", top_n=2)
+    assert w["A"] == w["B"] == Decimal("0.5") and w["C"] == w["D"] == 0
+    fallers = {"D": closes["D"]}
+    assert target_weights(fallers, CoreMode.GROWTH, weighting="top_momentum") == {"D": Decimal(0)}

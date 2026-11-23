@@ -50,6 +50,37 @@
   `setup_schedule.ps1` registers a Sunday learning task: an Alpaca-data backtest at $50 and
   $100, then the core tuner with `--apply`, which changes the config only through its
   promotion gate.
+- Backtest summaries now break returns down by day, week, month and year (count, mean, best,
+  worst, share of up periods, and the per-year returns), saved with every run.
+- The diversified core rebalances once when its mode changes (new targets), then returns to
+  its monthly schedule; before, a mode change waited for the next month.
+- Core weighting options: `core.weighting` (`inverse_vol`, the default, or `equal`) and
+  `core.redistribute_capped` (a fund's weight above the position cap goes to the other held
+  funds instead of cash; capped at 97% of the risk engine's limit). Both are off by default;
+  the position cap, settled-cash rule and Shariah gate are unchanged.
+- `core.weighting: "momentum"` weights funds by their six-month gain (a fund that fell gets
+  none; if nothing rose, the core holds cash), and `core.crypto_max_weight` (up to 0.2) caps
+  each crypto symbol in the universe, so spot BTC/ETH can sit in the core as a small sleeve
+  (token screen and every other check unchanged).
+- `bot_backtest`: `--label` names a variant in `history.csv`, `--start` measures every run
+  over the same window, `--compare` ranks the latest run of each label into
+  `reports/backtests/comparison.md`, and mixed crypto/stock universes step once per day.
+  `--end` stops a run at a date, so a strategy can be chosen on one window and checked on a
+  later, held-out one.
+- `core.crypto_trend_filter`: crypto is held only above its 200-day average, in any mode.
+- Published traders' strategies as plan agents (`"agents"`): `turtle` (Turtle system 2,
+  55-day breakout), `golden_cross` (50/200-day average cross) and `rsi2` (Connors RSI(2) dip
+  inside an uptrend), each with an ATR stop and target; and a `top_momentum` core weighting
+  (dual momentum: equal weights in the `core.top_n` funds with the best nine-month gain).
+- The core rebalances once when its setup changes (mode, weighting, caps, trend filter or
+  universe), not only its mode.
+- `bot_backtest --compare` ranks runs by Sharpe and adds Calmar, a deflated Sharpe (every
+  strategy label counts as a trial) and a buy-and-hold benchmark (`--benchmark`, default SPUS)
+  measured over each run's own window. Stats come from the saved equity curves, so earlier
+  runs are scored too; `history.csv` is unchanged.
+- `bot_backtest --blend CORE BOTS` scores two saved runs held as separate accounts (no
+  rebalancing) at core/bots splits from 100/0 to 0/100, written to
+  `reports/backtests/blend_<core>_<bots>_<cash>.md`. Analysis only; no trading rule changes.
 
 ### Fixed
 

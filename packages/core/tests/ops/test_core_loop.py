@@ -462,3 +462,34 @@ def test_settings_file_can_only_tighten_the_bot(
     trader, _ = build_trader(loose)
     assert trader.pipeline.governor.policy.max_position_fraction == Decimal("0.20")  # type: ignore[union-attr]
     assert trader.pipeline.risk.limits.max_drawdown_fraction == Decimal("0.15")  # type: ignore[union-attr]
+
+
+def test_a_mode_change_rebalances_once_then_waits_for_next_month(tmp_path: Path) -> None:
+    broker = _broker()
+    bars = {s: _series(i) for i, s in enumerate(SYMBOLS)}
+    _setup(broker, bars)
+    core = _rebalancer(tmp_path, broker)
+    core.store.set_value("core:last_rebalance", T0.date().isoformat())  # rebalanced already
+    core.store.set_value("core:last_mode", "defensive")  # ... in defensive mode
+    switched = core.step(T0 + timedelta(days=1), bars)  # now growth: new targets
+    assert sorted(switched.entries_submitted) == sorted(SYMBOLS)
+    assert core.store.get_value("core:last_mode") == "growth"
+    again = core.step(T0 + timedelta(days=2), bars)  # same mode, same month: wait
+    assert again.entries_submitted == [] and again.exits == []
+
+
+def test_a_setup_change_rebalances_once(tmp_path: Path) -> None:
+    broker = _broker()
+    bars = {s: _series(i) for i, s in enumerate(SYMBOLS)}
+    _setup(broker, bars)
+    core = _rebalancer(tmp_path, broker)
+    first = core.step(T0, bars)
+    assert first.entries_submitted  # first rebalance records the setup
+    same = core.step(T0 + timedelta(days=1), bars)
+    assert same.entries_submitted == [] and same.exits == []
+    core.weighting, core.max_weight = "equal", 0.19  # the owner changes the weighting
+    changed = core.step(T0 + timedelta(days=2), bars)
+    assert changed.entries_submitted or changed.exits  # new targets: one rebalance now
+    core.step(T0 + timedelta(days=3), bars)  # buys with the proceeds of the sells
+    after = core.step(T0 + timedelta(days=4), bars)
+    assert after.entries_submitted == [] and after.exits == []  # done until next month

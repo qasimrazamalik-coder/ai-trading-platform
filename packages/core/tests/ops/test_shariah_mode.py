@@ -224,3 +224,16 @@ def test_reports_and_dashboard_follow_the_mode(tmp_path: Path) -> None:
     assert resolved_state(config) == tmp_path / "trading.db"
     SettingsStore(tmp_path / "paper.settings.json").save({"shariah_mode": "conventional"})
     assert resolved_state(config) == tmp_path / "trading.conventional.db"
+
+
+def test_crypto_cap_and_weighting_are_checked_at_startup() -> None:
+    from quant_os_core.ops.run_paper import _crypto_caps, _weighting
+
+    config = {"universe": [{"symbol": "BTC/USD", "asset_class": "crypto"}, {"symbol": "SPUS"}]}
+    assert _crypto_caps(config, 0.1) == {"BTC/USD": 0.1}
+    assert _crypto_caps(config, None) == {}
+    with pytest.raises(ValueError):
+        _crypto_caps(config, 0.5)  # a crypto sleeve above the 20% position cap is refused
+    assert _weighting("momentum") == "momentum"
+    with pytest.raises(ValueError):
+        _weighting("leverage")

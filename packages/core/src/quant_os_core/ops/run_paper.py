@@ -104,9 +104,23 @@ def _signal(config: dict[str, Any], policy: PlanPolicy | None = None) -> Any:
     primary: Any = breakout
     names = config.get("agents")
     if names:  # strategy agents; every plan still goes through the entry pipeline
-        from quant_os_core.agents.strategy_agents import AgentCrew, DcaAgent, GridAgent
+        from quant_os_core.agents.strategy_agents import (
+            AgentCrew,
+            DcaAgent,
+            GoldenCross,
+            GridAgent,
+            Rsi2Pullback,
+            TurtleBreakout,
+        )
 
-        known: dict[str, Any] = {"breakout": breakout, "grid": GridAgent(), "dca": DcaAgent()}
+        known: dict[str, Any] = {
+            "breakout": breakout,
+            "grid": GridAgent(),
+            "dca": DcaAgent(),
+            "turtle": TurtleBreakout(),
+            "golden_cross": GoldenCross(),
+            "rsi2": Rsi2Pullback(),
+        }
         unknown = [n for n in names if n not in known]
         if unknown:
             raise ValueError(f"unknown agents {unknown}; choose from {sorted(known)}")
@@ -303,6 +317,29 @@ def _alerts(config: dict[str, Any], store: StateStore) -> AlertSink:
 Trader = PaperTrader | CoreRebalancer
 
 
+def _crypto_caps(config: dict[str, Any], value: Any) -> dict[str, float]:
+    if value is None:
+        return {}
+    cap = float(value)
+    if not 0 < cap <= 0.2:
+        raise ValueError("core.crypto_max_weight must be in (0, 0.2]")
+    return {
+        str(row["symbol"]): cap
+        for row in config.get("universe") or []
+        if row.get("asset_class") == "crypto"
+    }
+
+
+def _weighting(value: Any) -> str:
+    """Fail at startup on a bad ``core.weighting``, not silently at every rebalance."""
+
+    from quant_os_core.strategies.diversified_core import WEIGHTINGS
+
+    if value not in WEIGHTINGS:
+        raise ValueError(f"core.weighting must be one of {WEIGHTINGS}, got {value!r}")
+    return str(value)
+
+
 def _target_vol(value: Any) -> float | None:
     """Fail at startup on a bad ``core.target_vol``, not silently at every rebalance."""
 
@@ -333,6 +370,27 @@ def _core_rebalancer(config: dict[str, Any], store: StateStore) -> CoreRebalance
         alerts=_alerts(config, store),
         mode=CoreMode(core.get("mode", "defensive")),
         target_vol=_target_vol(core.get("target_vol")),
+        weighting=_weighting(core.get("weighting", "inverse_vol")),
+        top_n=int(core.get("top_n", 5)),
+        # "redistribute_capped": weights above the position cap go to the other funds, not
+        # cash; capped a little under the risk engine's limit so price moves stay inside it.
+        max_weight=(
+            float(_risk_limits(config).max_position_fraction) * 0.97
+            if core.get("redistribute_capped")
+            else None
+        ),
+        # "crypto_max_weight": each crypto symbol's own cap, a small sleeve beside the funds.
+        symbol_caps=_crypto_caps(config, core.get("crypto_max_weight")),
+        # "crypto_trend_filter": crypto is held only above its 200-day average, in any mode.
+        trend_filter_symbols=(
+            frozenset(
+                str(row["symbol"])
+                for row in config.get("universe") or []
+                if row.get("asset_class") == "crypto"
+            )
+            if core.get("crypto_trend_filter")
+            else frozenset()
+        ),
         band=Decimal(str(core.get("band", "0.02"))),
         min_notional=Decimal(str(core.get("min_notional", "1.00"))),
         ledger=Ledger(state_path(config)),

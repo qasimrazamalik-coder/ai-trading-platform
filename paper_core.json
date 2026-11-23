@@ -1,0 +1,122 @@
+{
+  "_note": "Diversified core. Every ETF needs a 'financials' block (fund-level, holdings-weighted AAOIFI ratios) or the Shariah gate blocks it with R6. Run in its own Alpaca paper account. lookback_days must cover 200+ trading days.",
+  "strategy": "core",
+  "core": {
+    "mode": "defensive",
+    "gate": "cost_guard",
+    "band": 0.02,
+    "min_notional": 1.0,
+    "redistribute_capped": true,
+    "crypto_max_weight": 0.10
+  },
+  "state": "state/core.db",
+  "board": "state/board.db",
+  "dial": "balanced",
+  "timeframe": "1Day",
+  "interval_minutes": 1440,
+  "lookback_days": 320,
+  "alerts": {
+    "ntfy_topic": "replace-with-a-long-private-topic-name",
+    "webhook_url": null
+  },
+  "universe": [
+    {
+      "symbol": "BTC/USD",
+      "asset_class": "crypto",
+      "token_category": "layer1"
+    },
+    {
+      "symbol": "ETH/USD",
+      "asset_class": "crypto",
+      "token_category": "layer1"
+    },
+    {
+      "symbol": "SPUS",
+      "asset_class": "etf",
+      "financials": {
+        "sector": "diversified_fund",
+        "market_cap": "3126103507",
+        "interest_bearing_debt": "220004493",
+        "interest_bearing_cash_and_securities": "74354661",
+        "total_revenue": "516082430",
+        "noncompliant_revenue": "1267070",
+        "total_assets": "781523351",
+        "tangible_assets": "581746208",
+        "shares_outstanding": "1"
+      },
+      "financials_source": "SEC N-PORT 2026-08-31, look-through",
+      "financials_screened_at": "2026-11-22"
+    },
+    {
+      "symbol": "HLAL",
+      "asset_class": "etf",
+      "financials": {
+        "sector": "diversified_fund",
+        "market_cap": "941501285",
+        "interest_bearing_debt": "63989918",
+        "interest_bearing_cash_and_securities": "25763052",
+        "total_revenue": "162290683",
+        "noncompliant_revenue": "462410",
+        "total_assets": "262383489",
+        "tangible_assets": "201154658",
+        "shares_outstanding": "1"
+      },
+      "financials_source": "SEC N-PORT 2026-08-31, look-through",
+      "financials_screened_at": "2026-11-22"
+    },
+    {
+      "symbol": "UMMA",
+      "asset_class": "etf",
+      "financials": {
+        "sector": "diversified_fund",
+        "market_cap": "288752345",
+        "interest_bearing_debt": "26837022",
+        "interest_bearing_cash_and_securities": "18906341",
+        "total_revenue": "87284823",
+        "noncompliant_revenue": "577894",
+        "total_assets": "137314467",
+        "tangible_assets": "105821587",
+        "shares_outstanding": "1"
+      },
+      "financials_source": "SEC N-PORT 2026-08-31, look-through",
+      "financials_screened_at": "2026-11-22"
+    },
+    {
+      "symbol": "SPRE",
+      "asset_class": "etf",
+      "financials": {
+        "sector": "diversified_fund",
+        "market_cap": "211395063",
+        "interest_bearing_debt": "39725530",
+        "interest_bearing_cash_and_securities": "7259623",
+        "total_revenue": "21291926",
+        "noncompliant_revenue": "291503",
+        "total_assets": "147029148",
+        "tangible_assets": "144738664",
+        "shares_outstanding": "1"
+      },
+      "financials_source": "SEC N-PORT 2026-08-31, look-through",
+      "financials_screened_at": "2026-11-22"
+    },
+    {
+      "symbol": "SPSK",
+      "asset_class": "etf"
+    },
+    {
+      "symbol": "AAAU",
+      "asset_class": "etf"
+    }
+  ],
+  "owner_approved_funds": [
+    {
+      "symbol": "SPSK",
+      "approved_on": "2026-11-22",
+      "reason": "Sukuk fund; the AAOIFI equity ratio screen does not apply. Owner approval."
+    },
+    {
+      "symbol": "AAAU",
+      "approved_on": "2026-11-22",
+      "reason": "Physical-gold trust (no N-PORT holdings). Owner approval."
+    }
+  ]
+}
