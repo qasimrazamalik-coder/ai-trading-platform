@@ -228,7 +228,7 @@ class ShariahOrderContext:
 
 
 _ALLOW = ShariahDecision(True, "OK", "passes all applicable Shariah rules")
-_UNRESTRICTED = ShariahDecision(True, "UNR", "unrestricted mode: not halal, never live")
+_UNRESTRICTED = ShariahDecision(True, "UNR", "unrestricted paper/backtest: not halal")
 
 
 class ShariahGate:

@@ -81,6 +81,7 @@ def _decide(profile: ShariahProfile, destination: Destination, name: str) -> Sha
 def test_unrestricted_allows_everything_off_live(destination: Destination, name: str) -> None:
     decision = _decide(ShariahProfile.unrestricted_mode(), destination, name)
     assert decision.allowed is True and decision.rule_id == "UNR"
+    assert decision.reason == "unrestricted paper/backtest: not halal"
 
 
 @pytest.mark.parametrize("name", ALL_CASES)
