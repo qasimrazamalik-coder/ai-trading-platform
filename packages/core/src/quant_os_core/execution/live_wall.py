@@ -57,7 +57,7 @@ class LiveAdapterBase(ABC):
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
-        if "submit" in cls.__dict__:
+        if cls.submit is not LiveAdapterBase.submit:
             raise TypeError(f"{cls.__name__} must not override submit: it enforces the live wall")
 
     @abstractmethod

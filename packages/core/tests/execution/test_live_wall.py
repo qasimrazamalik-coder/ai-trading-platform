@@ -178,3 +178,15 @@ def test_submit_refuses_instrument_not_matching_request() -> None:
     with pytest.raises(LiveOrderRefused):
         adapter.submit(future_request, instrument=_spot_equity(), owned_quantity=ZERO, margin=False)
     assert adapter.sent == []
+
+
+def test_mixin_cannot_override_submit() -> None:
+    class _Mixin:
+        def submit(self, *args: object, **kwargs: object) -> BrokerOrderState:
+            raise AssertionError("unreachable")
+
+    with pytest.raises(TypeError):
+
+        class _Bypass(_Mixin, LiveAdapterBase):
+            def _send(self, request: BrokerOrderRequest) -> BrokerOrderState:
+                raise AssertionError("unreachable")
