@@ -154,3 +154,27 @@ def test_wall_module_reads_no_settings() -> None:
     )
     assert pattern.search(source) is None
     assert "os.environ" not in source
+
+
+def test_subclass_cannot_override_submit() -> None:
+    with pytest.raises(TypeError):
+
+        class _Bypass(LiveAdapterBase):
+            def submit(self, *args: object, **kwargs: object) -> BrokerOrderState:  # type: ignore[override]
+                raise AssertionError("unreachable")
+
+            def _send(self, request: BrokerOrderRequest) -> BrokerOrderState:
+                raise AssertionError("unreachable")
+
+
+def test_submit_refuses_instrument_not_matching_request() -> None:
+    adapter = _RecordingLiveAdapter()
+    future_request = BrokerOrderRequest(
+        client_order_id="c-2",
+        instrument_id=InstrumentId(venue="LIVE", symbol="ESZ6"),
+        side=OrderSide.BUY,
+        quantity=ONE,
+    )
+    with pytest.raises(LiveOrderRefused):
+        adapter.submit(future_request, instrument=_spot_equity(), owned_quantity=ZERO, margin=False)
+    assert adapter.sent == []

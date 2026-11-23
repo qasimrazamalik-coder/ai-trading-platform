@@ -55,6 +55,11 @@ def assert_live_order_permitted(
 class LiveAdapterBase(ABC):
     """Base for every live adapter: ``submit`` calls the wall, then ``_send``."""
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        if "submit" in cls.__dict__:
+            raise TypeError(f"{cls.__name__} must not override submit: it enforces the live wall")
+
     @abstractmethod
     def _send(self, request: BrokerOrderRequest) -> BrokerOrderState:
         """Transmit an already-permitted order to the venue."""
@@ -67,6 +72,12 @@ class LiveAdapterBase(ABC):
         owned_quantity: Decimal,
         margin: bool,
     ) -> BrokerOrderState:
+        """Run the wall, then send.
+
+        ``owned_quantity`` and ``margin`` must come from broker-side state, never agent input.
+        """
+        if instrument.instrument_id != request.instrument_id:
+            raise LiveOrderRefused("instrument does not match the order's instrument_id")
         assert_live_order_permitted(
             instrument,
             is_sell=request.side is OrderSide.SELL,
