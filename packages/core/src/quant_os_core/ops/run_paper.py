@@ -589,21 +589,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="run one step and exit")
     args = parser.parse_args(argv)
     try:
-        raw = json.loads(args.config.read_text("utf-8"))
-        from quant_os_core.ops.settings_store import settings_path_for
+        try:
+            raw = json.loads(args.config.read_text("utf-8"))
+            from quant_os_core.ops.settings_store import settings_path_for
 
-        raw = apply_settings(
-            raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
-        )
-        trader, config = build_trader(raw)
+            raw = apply_settings(
+                raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
+            )
+            trader, config = build_trader(raw)
+        except ValueError as exc:  # config problems only; broker errors below must crash
+            print(f"invalid config: {exc}", file=sys.stderr)
+            return EXIT_REFUSED
         check_account_owner(config, getattr(trader, "broker", None))
     except SystemExit as exc:
         if not isinstance(exc.code, str):
             raise
         print(exc.code, file=sys.stderr)
-        return EXIT_REFUSED
-    except ValueError as exc:
-        print(f"invalid config: {exc}", file=sys.stderr)
         return EXIT_REFUSED
     if shariah_mode(config) == "conventional":
         trader.alerts.send(

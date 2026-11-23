@@ -145,3 +145,37 @@ def test_main_bad_config_exits_3(tmp_path: Path, capsys: pytest.CaptureFixture[s
 
     assert run_paper.main(["--config", str(config_file), "--once"]) == 3
     assert "shariah_mode" in capsys.readouterr().err
+
+
+def test_broker_value_error_at_startup_is_a_crash_not_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeTrader(StateStore(tmp_path / "t.db"))
+    monkeypatch.setattr(run_paper, "build_trader", lambda cfg: (fake, cfg))
+
+    def broker_blip(config: dict[str, Any], broker: Any) -> None:
+        raise ValueError("502 html instead of json")  # e.g. requests' JSONDecodeError
+
+    monkeypatch.setattr(run_paper, "check_account_owner", broker_blip)
+    config_file = tmp_path / "paper.json"
+    config_file.write_text(json.dumps({"state": str(tmp_path / "t.db")}))
+
+    with pytest.raises(ValueError, match="502"):
+        run_paper.main(["--config", str(config_file), "--once"])
+
+
+def test_account_owner_refusal_exits_3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = _FakeTrader(StateStore(tmp_path / "t.db"))
+    monkeypatch.setattr(run_paper, "build_trader", lambda cfg: (fake, cfg))
+
+    def refuse(config: dict[str, Any], broker: Any) -> None:
+        raise SystemExit("account still holds positions")
+
+    monkeypatch.setattr(run_paper, "check_account_owner", refuse)
+    config_file = tmp_path / "paper.json"
+    config_file.write_text(json.dumps({"state": str(tmp_path / "t.db")}))
+
+    assert run_paper.main(["--config", str(config_file), "--once"]) == 3
+    assert "still holds" in capsys.readouterr().err
