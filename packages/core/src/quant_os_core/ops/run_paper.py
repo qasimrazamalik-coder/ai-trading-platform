@@ -15,7 +15,7 @@ import math
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -521,19 +521,90 @@ def fetch_bars(
     return out
 
 
+EXIT_REFUSED = 3  # a deliberate start-up refusal (mode switch, bad config), not a crash
+
+LAST_STEP_KEY = "loop.last_step_at"
+NEXT_STEP_KEY = "loop.next_step_at"
+
+
+def stop_file_for(config_path: Path) -> Path:
+    """The file whose appearance asks the loop to stop (Windows has no SIGTERM)."""
+
+    return resolved_state(config_path).parent / f"{config_path.stem}.stop"
+
+
+def wait_or_stop(
+    seconds: float,
+    stop_file: Path,
+    *,
+    poll: float = 5.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Wait ``seconds``, checking for the stop file; True (and the file deleted) if it showed."""
+
+    def stopped() -> bool:
+        if stop_file.exists():
+            stop_file.unlink(missing_ok=True)
+            return True
+        return False
+
+    if stopped():
+        return True
+    remaining = seconds
+    while remaining > 0:
+        chunk = min(poll, remaining)
+        sleep(chunk)
+        remaining -= chunk
+        if stopped():
+            return True
+    return False
+
+
+def _stored_time(store: StateStore, key: str) -> datetime | None:
+    raw = store.get_value(key)
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def due_now(store: StateStore, now: datetime, interval: timedelta) -> bool:
+    """True when no step has run yet, or the last one is at least ``interval`` old."""
+
+    last = _stored_time(store, LAST_STEP_KEY)
+    return last is None or now - last >= interval
+
+
+def _record_step(store: StateStore, now: datetime, interval: timedelta) -> None:
+    store.set_value(LAST_STEP_KEY, now.astimezone(UTC).isoformat())
+    store.set_value(NEXT_STEP_KEY, (now.astimezone(UTC) + interval).isoformat())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Quant OS paper-trading loop (Alpaca paper)")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--once", action="store_true", help="run one step and exit")
     args = parser.parse_args(argv)
-    raw = json.loads(args.config.read_text("utf-8"))
-    from quant_os_core.ops.settings_store import settings_path_for
+    try:
+        raw = json.loads(args.config.read_text("utf-8"))
+        from quant_os_core.ops.settings_store import settings_path_for
 
-    raw = apply_settings(
-        raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
-    )
-    trader, config = build_trader(raw)
-    check_account_owner(config, getattr(trader, "broker", None))
+        raw = apply_settings(
+            raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
+        )
+        trader, config = build_trader(raw)
+        check_account_owner(config, getattr(trader, "broker", None))
+    except SystemExit as exc:
+        if not isinstance(exc.code, str):
+            raise
+        print(exc.code, file=sys.stderr)
+        return EXIT_REFUSED
+    except ValueError as exc:
+        print(f"invalid config: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
     if shariah_mode(config) == "conventional":
         trader.alerts.send(
             "warning",
@@ -542,26 +613,35 @@ def main(argv: list[str] | None = None) -> int:
             f"(state file {state_path(config)})",
         )
     timeframe = str(config.get("timeframe", "1Day"))
-    interval = int(config.get("interval_minutes", 1440))
+    interval = timedelta(minutes=int(config.get("interval_minutes", 1440)))
     lookback = int(config.get("lookback_days", 150))
     data_breaker = CircuitBreaker("market-data", failure_threshold=3)
+    stop_file = stop_file_for(args.config)
     trader.store.log("info", "loop", f"started: {len(trader.universe)} symbols, {timeframe}")
     while True:
-        try:
-            now = datetime.now(UTC)
-            bars = fetch_bars(trader, timeframe, lookback, data_breaker, config.get("bars_csv"))
-            report = trader.step(now, bars)
-            print(
-                f"{now:%Y-%m-%d %H:%M} entries={report.entries_submitted} fills={report.fills} "
-                f"exits={report.exits} blocked={report.blocked} issues={len(report.issues)}",
-                file=sys.stderr,
-            )
-        except Exception as exc:  # keep the loop alive; the next step fails closed if needed
-            trader.store.log("critical", "loop", f"step crashed: {exc!r}")
-            trader.alerts.send("critical", "loop step crashed", repr(exc))
+        now = datetime.now(UTC)
+        # --once always steps; the loop skips the step after a restart inside the interval
+        if args.once or due_now(trader.store, now, interval):
+            try:
+                bars = fetch_bars(trader, timeframe, lookback, data_breaker, config.get("bars_csv"))
+                report = trader.step(now, bars)
+                print(
+                    f"{now:%Y-%m-%d %H:%M} entries={report.entries_submitted} "
+                    f"fills={report.fills} exits={report.exits} blocked={report.blocked} "
+                    f"issues={len(report.issues)}",
+                    file=sys.stderr,
+                )
+            except Exception as exc:  # keep the loop alive; the next step fails closed if needed
+                trader.store.log("critical", "loop", f"step crashed: {exc!r}")
+                trader.alerts.send("critical", "loop step crashed", repr(exc))
+            _record_step(trader.store, now, interval)
         if args.once:
             return 0
-        time.sleep(interval * 60)
+        last = _stored_time(trader.store, LAST_STEP_KEY) or now
+        wait = max(0.0, (last + interval - datetime.now(UTC)).total_seconds())
+        if wait_or_stop(wait, stop_file):
+            trader.store.log("info", "loop", "stop requested")
+            return 0
 
 
 if __name__ == "__main__":
