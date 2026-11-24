@@ -202,7 +202,10 @@ class Supervisor:
         with self._lock:
             now = self._clock()
             for loop in self._loops.values():
-                self._advance(loop, now, alerts)
+                try:
+                    self._advance(loop, now, alerts)
+                except Exception as exc:  # one loop must never stop the others
+                    log.error("supervisor error on loop %s: %s", loop.spec.name, type(exc).__name__)
         self._send(alerts)
 
     def snapshot(self) -> list[LoopStatus]:
@@ -237,13 +240,19 @@ class Supervisor:
     def _launch(self, loop: _Loop, now: datetime, alerts: list[_Alert]) -> None:
         spec = loop.spec
         _remove_stop_file(spec)  # a leftover file would stop the fresh loop at once
-        env = dict(os.environ)
-        if spec.env_file is not None:
-            env.update(read_env_file(spec.env_file))
         loop.next_restart_at = None
         loop.stop_requested_at = None
         loop.terminated = False
         loop.restart_after_stop = False
+        env = dict(os.environ)
+        try:
+            if spec.env_file is not None:
+                env.update(read_env_file(spec.env_file))
+        except (OSError, ValueError) as exc:
+            # Only the type is reported: the message of a decode error can quote file content.
+            loop.handle = None
+            self._crash(loop, now, None, f"failed to read env file: {type(exc).__name__}", alerts)
+            return
         try:
             loop.handle = self._spawn(spec, env)
         except Exception as exc:

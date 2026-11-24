@@ -10,6 +10,8 @@ from quant_os_core.engine.config import EngineConfig, LoopSpec
 from quant_os_core.engine.supervisor import LoopStatus, Supervisor
 from quant_os_core.ops.run_paper import EXIT_REFUSED, stop_file_for
 
+BAD_UTF8 = bytes([0xFF, 0xFE])
+
 
 class FakeClock:
     def __init__(self) -> None:
@@ -356,3 +358,53 @@ def test_alert_callback_runs_outside_the_lock(h: Harness) -> None:
     h.child.exit(EXIT_REFUSED)
     sup.tick()
     assert seen == ["refused"]
+
+
+def test_unreadable_env_file_is_a_crash_not_an_exception(h: Harness) -> None:
+    h.spec.env_file.write_bytes(b"APCA_API_KEY_ID=" + BAD_UTF8)  # type: ignore[union-attr]
+    st = h.sup.start("halal")
+    assert st.state == "backoff"
+    assert st.reason == "failed to read env file: UnicodeDecodeError"
+    assert h.children == []
+    h.clock.advance(10)
+    h.sup.tick()  # relaunch hits the same bad file: still no exception
+    assert h.status().crashes_last_hour == 2
+
+
+def test_env_file_that_is_a_directory_is_a_crash(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.spec.env_file.unlink()  # type: ignore[union-attr]
+    h.spec.env_file.mkdir()  # type: ignore[union-attr]
+    assert h.sup.start("halal").reason.startswith("failed to read env file")
+
+
+def test_bad_loop_in_tick_does_not_block_other_loops_or_alerts(h: Harness) -> None:
+    # core (second) is running and gets a stop request; halal (first) is due for a relaunch
+    # whose env file is unreadable.
+    h.sup.start("halal")
+    h.child.exit(1)
+    h.sup.tick()
+    h.sup.start("core")
+    core = h.child
+    h.sup.stop("core")
+    h.spec.env_file.write_bytes(BAD_UTF8)  # type: ignore[union-attr]
+    h.clock.advance(60)
+    h.sup.tick()
+    assert core.terminated == 1  # processed after the failing loop
+    assert h.status().state == "backoff"
+    assert h.status().crashes_last_hour == 2
+
+
+def test_unexpected_error_in_one_loop_does_not_stop_tick(h: Harness) -> None:
+    h.sup.start("halal")
+    h.sup.start("core")
+    halal, core = h.children
+
+    def explode() -> int | None:
+        raise RuntimeError("boom")
+
+    halal.poll = explode  # type: ignore[method-assign]
+    core.exit(EXIT_REFUSED)
+    h.sup.tick()
+    assert h.status("core").state == "refused"
+    assert [a[0] for a in h.alerts] == ["warning"]
