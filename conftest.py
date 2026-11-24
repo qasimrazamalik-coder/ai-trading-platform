@@ -32,6 +32,17 @@ def _local_api_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def token() -> str:
+    return TEST_TOKEN
+
+
+@pytest.fixture
+def ws_url() -> str:
+    """Absolute URL of the demo WebSocket on the allowed Host."""
+    return WS_DEMO_MARKET_URL
+
+
+@pytest.fixture
 def client() -> TestClient:
     """Authorised client (token and Host already set)."""
     from quant_os_api.main import app

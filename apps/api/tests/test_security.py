@@ -1,7 +1,6 @@
 """The local guard: token on every non-public route, Host allowlist, no CORS."""
 
 import pytest
-from conftest import TEST_HOST, TEST_TOKEN, WS_DEMO_MARKET_URL
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -41,15 +40,17 @@ def test_wrong_token_is_401_and_never_echoed(anon_client: TestClient) -> None:
 
 @pytest.mark.parametrize(
     "header",
-    [TEST_TOKEN, f"Basic {TEST_TOKEN}", "Bearer", "Bearer ", f"Token {TEST_TOKEN}"],
+    ["{token}", "Basic {token}", "Bearer", "Bearer ", "Token {token}"],
 )
-def test_malformed_authorization_is_401(anon_client: TestClient, header: str) -> None:
-    response = anon_client.get("/paper/orders", headers={"Authorization": header})
+def test_malformed_authorization_is_401(anon_client: TestClient, token: str, header: str) -> None:
+    response = anon_client.get(
+        "/paper/orders", headers={"Authorization": header.format(token=token)}
+    )
     assert response.status_code == 401
 
 
-def test_bearer_scheme_is_case_insensitive(anon_client: TestClient) -> None:
-    response = anon_client.get("/paper/orders", headers={"Authorization": f"bearer {TEST_TOKEN}"})
+def test_bearer_scheme_is_case_insensitive(anon_client: TestClient, token: str) -> None:
+    response = anon_client.get("/paper/orders", headers={"Authorization": f"bearer {token}"})
     assert response.status_code == 200
 
 
@@ -195,43 +196,51 @@ def test_constructor_arguments_and_provider_are_injectable() -> None:
 # --- WebSocket: header token is exempt, Host still applies, route authenticates itself -----
 
 
-def _first_close_code(anon_client: TestClient, first_message: object) -> int:
-    with anon_client.websocket_connect(WS_DEMO_MARKET_URL) as socket:
+def _first_close_code(anon_client: TestClient, ws_url: str, first_message: object) -> int:
+    with anon_client.websocket_connect(ws_url) as socket:
         socket.send_json(first_message)
         with pytest.raises(WebSocketDisconnect) as closed:
             socket.receive_json()
     return int(closed.value.code)
 
 
-def test_websocket_without_auth_message_is_closed_4401(anon_client: TestClient) -> None:
-    assert _first_close_code(anon_client, {"type": "hello"}) == 4401
+def test_websocket_without_auth_message_is_closed_4401(
+    anon_client: TestClient, ws_url: str
+) -> None:
+    assert _first_close_code(anon_client, ws_url, {"type": "hello"}) == 4401
 
 
-def test_websocket_with_wrong_token_is_closed_4401(anon_client: TestClient) -> None:
-    assert _first_close_code(anon_client, {"type": "auth", "token": "wrong"}) == 4401
+def test_websocket_with_wrong_token_is_closed_4401(anon_client: TestClient, ws_url: str) -> None:
+    assert _first_close_code(anon_client, ws_url, {"type": "auth", "token": "wrong"}) == 4401
 
 
-def test_websocket_with_non_object_first_message_is_closed_4401(anon_client: TestClient) -> None:
-    assert _first_close_code(anon_client, ["auth", TEST_TOKEN]) == 4401
+def test_websocket_with_non_object_first_message_is_closed_4401(
+    anon_client: TestClient, ws_url: str, token: str
+) -> None:
+    assert _first_close_code(anon_client, ws_url, ["auth", token]) == 4401
 
 
-def test_websocket_with_non_string_token_is_closed_4401(anon_client: TestClient) -> None:
-    assert _first_close_code(anon_client, {"type": "auth", "token": 12345}) == 4401
+def test_websocket_with_non_string_token_is_closed_4401(
+    anon_client: TestClient, ws_url: str
+) -> None:
+    assert _first_close_code(anon_client, ws_url, {"type": "auth", "token": 12345}) == 4401
 
 
-def test_websocket_streams_after_auth_message(anon_client: TestClient) -> None:
-    with anon_client.websocket_connect(WS_DEMO_MARKET_URL) as socket:
-        socket.send_json({"type": "auth", "token": TEST_TOKEN})
+def test_websocket_streams_after_auth_message(
+    anon_client: TestClient, ws_url: str, token: str
+) -> None:
+    with anon_client.websocket_connect(ws_url) as socket:
+        socket.send_json({"type": "auth", "token": token})
         payload = socket.receive_json()
     assert payload["type"] == "candle"
     assert payload["synthetic"] is True
 
 
 def test_websocket_refused_when_no_token_configured(
-    monkeypatch: pytest.MonkeyPatch, anon_client: TestClient
+    monkeypatch: pytest.MonkeyPatch, anon_client: TestClient, ws_url: str
 ) -> None:
     monkeypatch.delenv("QUANT_OS_UI_TOKEN")
-    assert _first_close_code(anon_client, {"type": "auth", "token": ""}) == 4401
+    assert _first_close_code(anon_client, ws_url, {"type": "auth", "token": ""}) == 4401
 
 
 def test_websocket_bad_host_is_rejected_before_accept() -> None:
@@ -241,7 +250,3 @@ def test_websocket_bad_host_is_rejected_before_accept() -> None:
         bad.websocket_connect("ws://evil.example:8765/ws/demo/market"),
     ):
         pass
-
-
-def test_host_constant_matches_the_real_listener() -> None:
-    assert TEST_HOST == "127.0.0.1:8765"

@@ -1,4 +1,3 @@
-from conftest import TEST_TOKEN, WS_DEMO_MARKET_URL
 from fastapi.testclient import TestClient
 
 from quant_os_api.main import app
@@ -150,14 +149,14 @@ def test_terminal_demo_is_explicitly_synthetic_and_live_off() -> None:
     assert data["bids"] and data["asks"]
 
 
-def test_demo_market_websocket_stream() -> None:
+def test_demo_market_websocket_stream(token: str, ws_url: str) -> None:
     from fastapi.testclient import TestClient
 
     from quant_os_api.main import app
 
     client = TestClient(app)
-    with client.websocket_connect(WS_DEMO_MARKET_URL) as socket:
-        socket.send_json({"type": "auth", "token": TEST_TOKEN})
+    with client.websocket_connect(ws_url) as socket:
+        socket.send_json({"type": "auth", "token": token})
         payload = socket.receive_json()
         assert payload["type"] == "candle"
         assert payload["synthetic"] is True
