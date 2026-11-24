@@ -45,6 +45,7 @@ from quant_os_core.risk_engine import RiskEngine, RiskLimits, default_protection
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahProfile,
     halal_risk_limits,
@@ -122,7 +123,7 @@ def _signal(config: dict[str, Any], policy: PlanPolicy | None = None) -> Any:
     return NeuralConfidenceSignal(primary, model, min_probability=floor)
 
 
-MODES = ("halal", "conventional")
+MODES = ("halal", "conventional", "unrestricted")
 
 
 def shariah_mode(config: dict[str, Any]) -> str:
@@ -133,13 +134,22 @@ def shariah_mode(config: dict[str, Any]) -> str:
 
 
 def state_path(config: dict[str, Any], mode: str | None = None) -> Path:
-    """The state file for a mode: conventional trades never share a file with halal ones,
+    """The state file for a mode: non-halal trades never share a file with halal ones,
     so zakat, purification and the halal track record stay clean."""
 
     base = Path(config.get("state", "state/trading.db"))
-    if (mode or shariah_mode(config)) == "conventional":
-        return base.with_name(f"{base.stem}.conventional{base.suffix}")
+    chosen = mode or shariah_mode(config)
+    if chosen != "halal":
+        return base.with_name(f"{base.stem}.{chosen}{base.suffix}")
     return base
+
+
+def paper_destination(config: dict[str, Any]) -> Destination:
+    """Where this config's orders go: the simulator for unrestricted, Alpaca paper otherwise."""
+
+    if shariah_mode(config) == "unrestricted":
+        return Destination.SIM_PAPER
+    return Destination.BROKER_PAPER
 
 
 def _mode_marker(config: dict[str, Any]) -> Path:
@@ -195,20 +205,23 @@ def check_mode_switch(config: dict[str, Any]) -> None:
     """
 
     mode = shariah_mode(config)
-    other = state_path(config, "halal" if mode == "conventional" else "conventional")
-    if not other.exists():
-        return
-    previous = StateStore(other)
-    held = [s.position.plan.symbol for s in previous.open_positions()]
-    waiting = [p["symbol"] for p in previous.pending()]
-    if previous.get_value("core:pending") not in ("", "{}", "[]"):
-        waiting.append("core rebalance")
-    if held or waiting:
-        raise SystemExit(
-            f"cannot start in {mode} mode: the other mode still holds {held or 'nothing'} "
-            f"and has open orders for {waiting or 'nothing'} ({other}). Close them in that "
-            "mode first, or switch shariah_mode back."
-        )
+    for other_mode in MODES:
+        if other_mode == mode:
+            continue
+        other = state_path(config, other_mode)
+        if not other.exists():
+            continue
+        previous = StateStore(other)
+        held = [s.position.plan.symbol for s in previous.open_positions()]
+        waiting = [p["symbol"] for p in previous.pending()]
+        if previous.get_value("core:pending") not in ("", "{}", "[]"):
+            waiting.append("core rebalance")
+        if held or waiting:
+            raise SystemExit(
+                f"cannot start in {mode} mode: {other_mode} mode still holds "
+                f"{held or 'nothing'} and has open orders for {waiting or 'nothing'} "
+                f"({other}). Close them in that mode first, or switch shariah_mode back."
+            )
 
 
 def _profile(config: dict[str, Any]) -> ShariahProfile:
@@ -220,6 +233,8 @@ def _profile(config: dict[str, Any]) -> ShariahProfile:
 
     if shariah_mode(config) == "conventional":
         return ShariahProfile.conventional()
+    if shariah_mode(config) == "unrestricted":
+        return ShariahProfile.unrestricted_mode()
 
     approved: set[str] = set()
     for entry in config.get("owner_approved_funds") or []:
@@ -337,6 +352,7 @@ def _core_rebalancer(config: dict[str, Any], store: StateStore) -> CoreRebalance
         min_notional=Decimal(str(core.get("min_notional", "1.00"))),
         ledger=Ledger(state_path(config)),
         invest_new_cash_immediately=bool(core.get("invest_new_cash_immediately", False)),
+        destination=paper_destination(config),
     )
 
 
@@ -348,6 +364,9 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
     """
 
     check_mode_switch(config)
+    if shariah_mode(config) == "unrestricted":
+        # Task 5 replaces this with the simulated derivatives broker.
+        raise NotImplementedError("unrestricted mode needs SimDerivativesBroker")
     store = StateStore(state_path(config))
     store.set_value("shariah_mode", shariah_mode(config))
     core = config.get("core") or {}
@@ -410,6 +429,7 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
             if config.get("broker_stops", True)
             else frozenset()
         ),
+        destination=paper_destination(config),
     )
     return trader, config
 
@@ -463,6 +483,29 @@ def fetch_bars(
     return out
 
 
+def refuse_unrestricted_if_live(config: dict[str, Any]) -> None:
+    """Unrestricted mode is paper and backtest only: refuse to start while live is switched on.
+
+    A live-trading setting that fails its own interlock still counts as live being requested.
+    """
+
+    if shariah_mode(config) != "unrestricted":
+        return
+    from pydantic import ValidationError
+
+    from quant_os_core.settings import Settings
+
+    try:
+        live = Settings().live_trading_enabled
+    except ValidationError:
+        live = True
+    if live:
+        raise SystemExit(
+            "cannot start in unrestricted mode while live trading is enabled: unrestricted "
+            "is paper and backtest only. Turn live trading off first."
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Quant OS paper-trading loop (Alpaca paper)")
     parser.add_argument("--config", type=Path, required=True)
@@ -474,9 +517,18 @@ def main(argv: list[str] | None = None) -> int:
     raw = apply_settings(
         raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
     )
+    refuse_unrestricted_if_live(raw)
     trader, config = build_trader(raw)
     check_account_owner(config, getattr(trader, "broker", None))
-    if shariah_mode(config) == "conventional":
+    if shariah_mode(config) == "unrestricted":
+        trader.alerts.send(
+            "warning",
+            "unrestricted mode",
+            "started in unrestricted mode: derivatives, shorts and margin are enabled and "
+            "trades are NOT halal; paper only, live trading stays blocked "
+            f"(state file {state_path(config)})",
+        )
+    elif shariah_mode(config) == "conventional":
         trader.alerts.send(
             "warning",
             "conventional mode",

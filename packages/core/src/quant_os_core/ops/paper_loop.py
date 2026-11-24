@@ -176,6 +176,8 @@ class PaperTrader:
     # Asset classes that get a stop order resting at the broker (protects positions while the
     # loop is down). Alpaca supports plain stops for stocks and ETFs, not for crypto.
     broker_stops: frozenset[AssetClass] = frozenset()
+    # Where this trader's orders go, as the Shariah gate sees it (SIM_PAPER for unrestricted).
+    destination: Destination = Destination.BROKER_PAPER
     _exits: ExitManager = field(default_factory=ExitManager)
 
     # ---- helpers ----------------------------------------------------------------------
@@ -848,7 +850,7 @@ class PaperTrader:
                 account=ShariahOrderContext(
                     owned_quantity=Decimal("0"),
                     free_cash=account.buying_power,
-                    destination=Destination.BROKER_PAPER,
+                    destination=self.destination,
                 ),
                 risk_context=RiskContext(
                     equity=equity,

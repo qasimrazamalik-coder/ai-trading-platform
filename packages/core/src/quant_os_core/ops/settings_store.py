@@ -349,8 +349,10 @@ SETTINGS: tuple[Setting, ...] = (
         "halal: every buy passes the Shariah gate's sector, AAOIFI ratio and token screens. "
         "conventional: those screens are skipped and trades are NOT halal; futures, options, "
         "margin and short selling stay blocked. Applies at the next start; refused while the "
-        "other mode holds positions. Each mode keeps its own state file.",
-        choices=("halal", "conventional"),
+        "other mode holds positions. Each mode keeps its own state file. "
+        "unrestricted: also allows futures, options, shorts and margin in a simulated paper "
+        "book only (never live) and is NOT halal.",
+        choices=("halal", "conventional", "unrestricted"),
     ),
     Setting(
         "screening_max_age_days",

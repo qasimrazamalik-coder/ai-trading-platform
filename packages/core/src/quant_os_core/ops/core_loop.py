@@ -85,6 +85,8 @@ class CoreRebalancer:
     flatten_on_kill: bool = True
     ledger: Ledger | None = None  # trade and fee ledger; fills are recorded automatically
     invest_new_cash_immediately: bool = False
+    # Where orders go, as the Shariah gate sees it (SIM_PAPER for unrestricted).
+    destination: Destination = Destination.BROKER_PAPER
     broker_breaker: CircuitBreaker = field(
         default_factory=lambda: CircuitBreaker("broker", failure_threshold=3)
     )
@@ -370,7 +372,7 @@ class CoreRebalancer:
             context=ShariahOrderContext(
                 owned_quantity=owned,
                 free_cash=Decimal(0),
-                destination=Destination.BROKER_PAPER,
+                destination=self.destination,
                 settled_quantity=owned,
             ),
             financials=item.financials,
@@ -412,7 +414,7 @@ class CoreRebalancer:
             context=ShariahOrderContext(
                 owned_quantity=held.get(symbol, Decimal(0)),
                 free_cash=max(cash_left, Decimal(0)),
-                destination=Destination.BROKER_PAPER,
+                destination=self.destination,
             ),
             financials=item.financials,
             crypto_asset=item.crypto_asset,
