@@ -49,7 +49,7 @@ def backtest_benchmark(count: int = 10_000) -> float:
 
 def api_benchmark(count: int = 1_000) -> float:
     began = perf_counter()
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         for _ in range(count):
             response = client.get("/health")
             if response.status_code != 200:

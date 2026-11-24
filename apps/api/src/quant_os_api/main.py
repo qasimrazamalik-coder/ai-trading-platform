@@ -1,14 +1,20 @@
 """Quant OS control-plane API."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
 
-from fastapi import FastAPI, HTTPException, WebSocket
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from quant_os_api.paper_session import PaperTradingSession
+from quant_os_api.security import (
+    DEFAULT_ALLOWED_HOSTS,
+    LocalGuardMiddleware,
+    default_token_provider,
+    first_message_authorised,
+)
 from quant_os_core.backtesting.models import OrderSide, OrderType, TimeInForce
 from quant_os_core.execution import BrokerOrderRequest, default_adapter_catalog
 from quant_os_core.execution.models import BrokerOrderState
@@ -225,22 +231,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Same-origin only: no CORS. Every route but /health and the SPA needs the token.
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:3000",
-        "http://localhost:3000",
-        "http://127.0.0.1:8080",
-        "http://localhost:8080",
-        "http://127.0.0.1:4173",
-        "http://localhost:4173",
-    ],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    LocalGuardMiddleware,
+    token_provider=default_token_provider,
+    allowed_hosts=DEFAULT_ALLOWED_HOSTS,
 )
 
 _paper_session = PaperTradingSession()
+_WS_UNAUTHORIZED = 4401
+_WS_AUTH_TIMEOUT_S = 5.0
 
 
 def _paper_instrument(symbol: str) -> InstrumentId:
@@ -709,6 +709,16 @@ def terminal_demo_state() -> TerminalStateResponse:
 @app.websocket("/ws/demo/market")
 async def websocket_demo_market(websocket: WebSocket) -> None:
     await websocket.accept()
+    # Browsers cannot set headers on a WebSocket, so the guard lets the upgrade through and
+    # this route authenticates on the first message instead.
+    try:
+        first = await asyncio.wait_for(websocket.receive_text(), timeout=_WS_AUTH_TIMEOUT_S)
+    except (TimeoutError, WebSocketDisconnect):
+        await websocket.close(code=_WS_UNAUTHORIZED)
+        return
+    if not first_message_authorised(first, default_token_provider):
+        await websocket.close(code=_WS_UNAUTHORIZED)
+        return
     state = _terminal_demo_state()
     try:
         for candle in state.candles[-5:]:

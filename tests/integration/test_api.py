@@ -1,3 +1,4 @@
+from conftest import TEST_TOKEN, WS_DEMO_MARKET_URL
 from fastapi.testclient import TestClient
 
 from quant_os_api.main import app
@@ -155,7 +156,8 @@ def test_demo_market_websocket_stream() -> None:
     from quant_os_api.main import app
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/demo/market") as socket:
+    with client.websocket_connect(WS_DEMO_MARKET_URL) as socket:
+        socket.send_json({"type": "auth", "token": TEST_TOKEN})
         payload = socket.receive_json()
         assert payload["type"] == "candle"
         assert payload["synthetic"] is True
