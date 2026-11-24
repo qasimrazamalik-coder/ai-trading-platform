@@ -12,10 +12,15 @@ import pytest
 from quant_os_core.agents.exits import Bar, OpenPosition
 from quant_os_core.agents.pipeline import EntryDecision
 from quant_os_core.agents.trade_plan import TradePlan
+from quant_os_core.backtesting.models import OrderSide, OrderStatus, OrderType
 from quant_os_core.execution.broker import PaperBroker
+from quant_os_core.execution.contracts import load_contracts
+from quant_os_core.execution.models import BrokerOrderRequest
+from quant_os_core.execution.sim_derivatives import BOOK_KEY, SimDerivativesBroker
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
 from quant_os_core.ops import run_paper
 from quant_os_core.ops.alerts import StoreSink
+from quant_os_core.ops.alpaca_paper import AlpacaPaperBroker
 from quant_os_core.ops.core_loop import CoreRebalancer
 from quant_os_core.ops.paper_loop import PaperTrader, UniverseItem
 from quant_os_core.ops.run_paper import (
@@ -201,12 +206,140 @@ def test_settings_store_accepts_unrestricted_choice(tmp_path: Path) -> None:
         store.save({"shariah_mode": "anything"})
 
 
+SEED_CONTRACTS = Path(__file__).resolve().parents[4] / "config" / "contracts.json"
+
+
+def _unr_config(tmp_path: Path, **extra: Any) -> dict[str, Any]:
+    return {
+        "state": str(tmp_path / "trading.db"),
+        "board": str(tmp_path / "b.db"),
+        "contracts_path": str(SEED_CONTRACTS),
+        "universe": [
+            {"symbol": "SPY", "asset_class": "etf"},
+            {"symbol": "BTC-PERP", "asset_class": "crypto", "token_category": "layer1"},
+        ],
+        **UNR,
+        **extra,
+    }
+
+
 def test_unrestricted_never_writes_halal_state(tmp_path: Path) -> None:
-    config = {"state": str(tmp_path / "trading.db"), "board": str(tmp_path / "b.db"), **UNR}
-    with pytest.raises(NotImplementedError):  # until SimDerivativesBroker lands (Task 5)
-        run_paper.build_trader(config)
+    config = _unr_config(tmp_path)
+    trader, _ = run_paper.build_trader(config)
+    assert isinstance(trader.broker, SimDerivativesBroker)
+    assert trader.destination is Destination.SIM_PAPER
     assert not (tmp_path / "trading.db").exists()
-    assert state_path(config) != state_path({"state": config["state"]})
+    assert (tmp_path / "trading.unrestricted.db").exists()
+
+
+def test_unrestricted_core_strategy_also_uses_the_sim_broker(tmp_path: Path) -> None:
+    trader, _ = run_paper.build_trader(_unr_config(tmp_path, strategy="core"))
+    assert isinstance(trader, CoreRebalancer)
+    assert isinstance(trader.broker, SimDerivativesBroker)
+    assert trader.destination is Destination.SIM_PAPER
+
+
+def test_unrestricted_leverage_setting_default_and_ceiling(tmp_path: Path) -> None:
+    trader, _ = run_paper.build_trader(_unr_config(tmp_path))
+    broker = trader.broker
+    assert isinstance(broker, SimDerivativesBroker)
+    assert broker.account().buying_power == Decimal("200000")  # 100000 x default 2.0
+    (tmp_path / "x").mkdir()
+    with pytest.raises(ValueError, match="max_leverage"):
+        run_paper.build_trader(_unr_config(tmp_path / "x", unrestricted={"max_leverage": "5.5"}))
+
+
+def test_unrestricted_step_never_writes_halal_state(tmp_path: Path) -> None:
+    halal = StateStore(tmp_path / "trading.db")  # an existing, flat halal book
+    halal.set_value("shariah_mode", "halal")
+    before = (tmp_path / "trading.db").read_bytes()
+    trader, _ = run_paper.build_trader(_unr_config(tmp_path))
+    bars = {"SPY": _bars(0), "BTC-PERP": _bars(5)}
+    run_paper.feed_marks(trader, bars)
+    report = trader.step(T0, bars)
+    assert not report.unknown_state
+    assert (tmp_path / "trading.db").read_bytes() == before
+    unrestricted = StateStore(tmp_path / "trading.unrestricted.db")
+    assert unrestricted.get_value(BOOK_KEY)  # the sim book (marks included) saved there
+    assert {p.instrument_id.symbol for p in trader.broker.account().positions} <= {
+        "SPY",
+        "BTC-PERP",
+    }
+
+
+def test_feed_marks_skips_symbols_without_a_tradable_contract(tmp_path: Path) -> None:
+    config = _unr_config(tmp_path)
+    config["universe"].append({"symbol": "ES", "asset_class": "etf"})  # no price data
+    trader, _ = run_paper.build_trader(config)
+    run_paper.feed_marks(trader, {"SPY": _bars(0), "ES": _bars(1)})
+    broker = trader.broker
+    assert isinstance(broker, SimDerivativesBroker)
+    spy = InstrumentId(venue="ALPACA", symbol="SPY")
+    request = BrokerOrderRequest(
+        client_order_id="m1", instrument_id=spy, side=OrderSide.BUY, quantity=Decimal("1")
+    )
+    assert broker.submit(request).status is OrderStatus.FILLED  # SPY got its mark
+    events = trader.store.recent("events")
+    assert any("ES" in row["message"] and "no price data" in row["message"] for row in events)
+
+
+def test_switch_out_of_unrestricted_needs_flat_sim_broker(tmp_path: Path) -> None:
+    config = {"state": str(tmp_path / "trading.db")}
+    store = StateStore(tmp_path / "trading.unrestricted.db")
+    broker = SimDerivativesBroker(
+        load_contracts(SEED_CONTRACTS),
+        Decimal("10000"),
+        Decimal("0"),
+        Decimal("0"),
+        Decimal("2"),
+        store=store,
+    )
+    spy = InstrumentId(venue="SIM", symbol="SPY")
+    broker.update_mark(spy, Decimal("100"), T0)
+    broker.submit(
+        BrokerOrderRequest(
+            client_order_id="s1", instrument_id=spy, side=OrderSide.SELL, quantity=Decimal("5")
+        )
+    )
+    with pytest.raises(SystemExit, match=r"unrestricted mode still holds \['SPY'\]"):
+        check_mode_switch({**config, "shariah_mode": "halal"})
+    broker.submit(
+        BrokerOrderRequest(
+            client_order_id="s2", instrument_id=spy, side=OrderSide.BUY, quantity=Decimal("5")
+        )
+    )
+    broker.submit(
+        BrokerOrderRequest(
+            client_order_id="s3",
+            instrument_id=spy,
+            side=OrderSide.BUY,
+            quantity=Decimal("1"),
+            order_type=OrderType.LIMIT,
+            limit_price=Decimal("50"),
+        )
+    )
+    with pytest.raises(SystemExit, match="simulated order"):
+        check_mode_switch({**config, "shariah_mode": "conventional"})
+    broker.cancel("s3")
+    check_mode_switch({**config, "shariah_mode": "halal"})  # sim book flat: allowed
+
+
+def test_owner_check_reads_alpaca_when_entering_unrestricted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _unr_config(tmp_path)
+    trader, _ = run_paper.build_trader(config)
+    monkeypatch.delenv("APCA_API_KEY_ID", raising=False)
+    monkeypatch.delenv("APCA_API_SECRET_KEY", raising=False)
+    with pytest.raises(SystemExit, match="Alpaca paper account"):  # cannot check: fail closed
+        run_paper.owner_check_broker(config, trader)
+    monkeypatch.setenv("APCA_API_KEY_ID", "paper-key")
+    monkeypatch.setenv("APCA_API_SECRET_KEY", "paper-secret")
+    assert isinstance(run_paper.owner_check_broker(config, trader), AlpacaPaperBroker)
+    (tmp_path / "trading.mode").write_text("unrestricted", "utf-8")
+    assert run_paper.owner_check_broker(config, trader) is trader.broker  # no switch
+    halal_trader = SimpleNamespace(broker=_Broker([]))
+    assert run_paper.owner_check_broker({}, halal_trader) is halal_trader.broker
 
 
 # ---- the destination reaches the gate ----

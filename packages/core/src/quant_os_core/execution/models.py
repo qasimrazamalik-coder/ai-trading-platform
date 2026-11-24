@@ -70,6 +70,7 @@ class BrokerOrderState(BaseModel):
     filled_quantity: Decimal = Decimal("0")
     average_fill_price: Decimal | None = None
     updated_at: datetime
+    reason: str | None = None  # why the venue rejected the order, when it says
 
     @property
     def remaining_quantity(self) -> Decimal:
