@@ -27,6 +27,7 @@ def _row(**over: Any) -> dict[str, Any]:
         "financing_rate_annual": "0",
         "borrow_rate_annual": "0",
         "data_symbol": "SPY",
+        "data_available": True,
     }
     row.update(over)
     return row
@@ -78,4 +79,64 @@ def test_rejects_zero_multiplier(tmp_path: Path) -> None:
 def test_rejects_zero_tick_size(tmp_path: Path) -> None:
     path = _write(tmp_path, _row(tick_size="0"))
     with pytest.raises(ValueError, match="tick_size"):
+        load_contracts(path)
+
+
+def test_seed_availability_and_scale() -> None:
+    specs = load_contracts(SEED)
+    assert {k for k, v in specs.items() if v.data_available} == {"BTC-PERP", "SPY"}
+    assert specs["BTC-PERP"].price_scale == 1
+    assert all(v.price_scale > 0 for v in specs.values())
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("borrow_rate_annual", "-0.01", "borrow"),
+        ("financing_rate_annual", "NaN", "finite"),
+        ("funding_rate_daily", "Infinity", "finite"),
+        ("multiplier", "NaN", "finite"),
+        ("multiplier", "Infinity", "finite"),
+        ("price_scale", "0", "price_scale"),
+        ("price_scale", "NaN", "finite"),
+        ("expiry", None, "future requires"),
+        ("roll_days_before_expiry", None, "future requires"),
+        ("funding_rate_daily", "0.0003", "funding"),
+        ("instrument_type", "perpetual", "must not have an expiry"),
+        ("instrument_type", "cfd", "must not have an expiry"),
+        ("instrument_type", "spot", "must not have an expiry"),
+        ("expiry", 5, "XX"),
+        ("asset_class", "bogus", "XX"),
+        ("data_available", "yes", "boolean"),
+    ],
+)
+def test_rejects_bad_rows(tmp_path: Path, field: str, value: Any, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        load_contracts(_write(tmp_path, _row(**{field: value})))
+
+
+def test_negative_financing_and_funding_allowed(tmp_path: Path) -> None:
+    row = _row(
+        instrument_type="perpetual",
+        expiry=None,
+        roll_days_before_expiry=None,
+        funding_rate_daily="-0.0001",
+        financing_rate_annual="-0.01",
+    )
+    spec = load_contracts(_write(tmp_path, row))["XX"]
+    assert spec.funding_rate_daily == Decimal("-0.0001")
+    assert spec.price_scale == 1
+
+
+def test_missing_key_and_missing_contracts(tmp_path: Path) -> None:
+    row = _row()
+    del row["tick_size"]
+    with pytest.raises(ValueError, match="XX: missing field"):
+        load_contracts(_write(tmp_path, row))
+    path = tmp_path / "c.json"
+    path.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="contracts"):
+        load_contracts(path)
+    path.write_text(json.dumps({"contracts": {"XX": 3}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="XX"):
         load_contracts(path)

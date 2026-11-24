@@ -15,7 +15,9 @@
       "funding_rate_daily": "0",
       "financing_rate_annual": "0",
       "borrow_rate_annual": "0",
-      "data_symbol": "SPY"
+      "data_symbol": "SPY",
+      "price_scale": "10",
+      "data_available": false
     },
     "GC": {
       "_note": "COMEX gold future. 100 troy oz, 0.10 tick. 8% initial / 7% maintenance (seed value).",
@@ -31,7 +33,9 @@
       "funding_rate_daily": "0",
       "financing_rate_annual": "0",
       "borrow_rate_annual": "0",
-      "data_symbol": "AAAU"
+      "data_symbol": "AAAU",
+      "price_scale": "100",
+      "data_available": false
     },
     "CL": {
       "_note": "NYMEX WTI crude future. 1000 barrels, 0.01 tick. 10% initial / 9% maintenance (seed value).",
@@ -47,7 +51,8 @@
       "funding_rate_daily": "0",
       "financing_rate_annual": "0",
       "borrow_rate_annual": "0",
-      "data_symbol": "CL=F"
+      "data_symbol": "CL=F",
+      "data_available": false
     },
     "BTC-PERP": {
       "_note": "Bitcoin perpetual swap. 1 BTC per contract, 0.5 USD tick. 10% initial / 5% maintenance (about 10x max, seed value). Funding 0.01% per 8h = 0.03% per day, paid by longs (typical neutral-market rate).",
@@ -63,7 +68,8 @@
       "funding_rate_daily": "0.0003",
       "financing_rate_annual": "0",
       "borrow_rate_annual": "0",
-      "data_symbol": "BTC-USD"
+      "data_symbol": "BTC-USD",
+      "data_available": true
     },
     "EURUSD": {
       "_note": "EUR/USD spot forex via CFD. Contract size 100000 EUR, 0.00001 tick. 3.33% initial (30:1) / 1.67% maintenance (seed value). Financing 3% per year on the carry differential.",
@@ -79,7 +85,8 @@
       "funding_rate_daily": "0",
       "financing_rate_annual": "0.03",
       "borrow_rate_annual": "0",
-      "data_symbol": "EURUSD=X"
+      "data_symbol": "EURUSD=X",
+      "data_available": false
     },
     "XAUUSD": {
       "_note": "Spot gold CFD. 100 oz per lot, 0.01 tick. 5% initial (20:1) / 2.5% maintenance (seed value). Financing 4% per year.",
@@ -95,7 +102,9 @@
       "funding_rate_daily": "0",
       "financing_rate_annual": "0.04",
       "borrow_rate_annual": "0",
-      "data_symbol": "AAAU"
+      "data_symbol": "AAAU",
+      "price_scale": "100",
+      "data_available": false
     },
     "SPY": {
       "_note": "SPY shares, used for stock shorts. Not a separate instrument: a symbol is not a direction. Borrow fee 0.5% per year accrues only on negative positions (Task 6). Reg T style 50% initial / 30% maintenance (seed value).",
@@ -111,7 +120,8 @@
       "funding_rate_daily": "0",
       "financing_rate_annual": "0",
       "borrow_rate_annual": "0.005",
-      "data_symbol": "SPY"
+      "data_symbol": "SPY",
+      "data_available": true
     }
   }
 }
