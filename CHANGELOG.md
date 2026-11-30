@@ -4,6 +4,19 @@
 
 ### Added
 
+- Research desk (`quant_os_core.desk`, design in `docs/AGENT_ORG.md`): hypothesis ledger with
+  fingerprint and embedding dedup so a dead idea is never retested, trial counter for the
+  deflated Sharpe, rewrite budget (3) and a holdout that can be opened once; a curator that
+  enforces a URL allowlist and quarantines prompt-injected sources; a `StrategySpec` schema
+  that language models fill instead of writing code, a fixed-template coder and a static
+  import guard; a breaker with a repeatable screen (in-sample, 2x costs, stress windows) and a
+  one-shot sealed-holdout final (DSR, Monte Carlo); a critic whose rewrites may only add
+  filters, tighten stops or lower confidence; an orchestrator (schedule, router, admission
+  cap, daily token and backtest budgets); a reporter (morning report, weekly scorecard via
+  ntfy/webhook/email); a regime switcher that only shrinks risky sleeves and an execution
+  timer that quotes maker-first. **Reason:** owner asked for a self-improving multi-agent
+  desk. No desk component can size, approve or send an order; every plan still passes the
+  entry pipeline. Tests: `packages/core/tests/desk/`.
 - Unrestricted simulation mode (`shariah_mode: "unrestricted"`, owner decision 2026-12-01).
   **Reason:** the owner asked for backtesting, paper trading and strategy testing across every
   kind of trading (margin, leverage, short selling, futures, options, forex) to compare against
