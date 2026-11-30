@@ -21,19 +21,26 @@ booked. In order:
    funding_rate_daily x days``, paid by longs and received by shorts when the rate is
    positive. CFD/forex financing is ``notional x financing_rate_annual x days / 365`` and is
    a cost on either side. Borrow is ``notional x borrow_rate_annual x days / 365`` on short
-   (negative) positions only. Each charge is quantised to 4 dp, ROUND_HALF_EVEN.
+   (negative) positions only. Each charge is quantised to 4 dp, ROUND_HALF_EVEN. A fill that
+   changes an existing position first settles its carry up to the fill's mark day, so closing
+   or flipping before the next ``accrue`` never drops a night; those settlement charges are in
+   ``carry_charges()`` (not in ``accrue``'s return value).
 2. Futures expiry and roll. With ``roll_days_before_expiry`` set, on or after
    ``expiry - roll_days`` the position is rolled once per expiry: closed and re-opened at the
    last mark (realising its P&L), with both legs' fees booked as one ``roll`` charge. The
    next contract's expiry is not in the spec, so a rolled position stays open until
    ``contracts.json`` names a new expiry. On or after expiry, an unrolled position (no roll
    configured, or the roll day was missed) is closed at the last mark with no fee; it is never
-   carried past expiry.
+   carried past expiry. Orders in an expired, unrolled contract are rejected, judged by the
+   latest mark's UTC date (not the wall clock), whether submitted or resting.
 3. Maintenance margin. When equity falls below ``sum(notional x maintenance_margin)``, every
    position is closed at its mark (plus adverse slippage), whatever the gap: the loss can
    exceed any stop distance and cash can go negative by the gap loss. The snapshot then
    shows the negative cash and equity, a deficit is logged, and no order can add exposure.
    Each forced close's trading fee is one ``liquidation`` charge.
+
+An expiry close or a liquidation cancels the instrument's resting orders, with the reason in
+the order state, so an orphaned stop or target cannot open a new position later.
 
 Roll, expiry and liquidation closes appear in ``fills()`` with client order ids prefixed
 ``ROLL-``, ``EXPIRY-`` and ``LIQ-``. Their fill fee is 0 because any fee is booked in the
@@ -166,6 +173,8 @@ class SimDerivativesBroker:
         self._requests[request.client_order_id] = request
         mark = self._marks.get(request.instrument_id.key)
         reason = self._untradable(request.instrument_id)
+        if reason is None:
+            reason = self._expired(request.instrument_id)
         if reason is None and request.order_type is OrderType.MARKET and mark is None:
             reason = f"no mark for {request.instrument_id.symbol}: cannot price a market order"
         if reason is not None:
@@ -391,15 +400,17 @@ class SimDerivativesBroker:
     ) -> BrokerOrderState:
         quantity = state.remaining_quantity
         delta = quantity if request.side is OrderSide.BUY else -quantity
-        reason = self._risk_rejection(request.instrument_id, delta)
+        reason = self._expired(request.instrument_id) or self._risk_rejection(
+            request.instrument_id, delta
+        )
         if reason is not None:
             return self._reject(state, reason, at)
         price = self._execution_price(request, mark)
         spec = self._contracts[request.instrument_id.symbol]
         fee = quantity * price * spec.multiplier * self._fee_rate
         self._cash -= fee
-        opened_on = self._marks[request.instrument_id.key].at.astimezone(UTC).date()
-        self._book(request.instrument_id, delta, price, spec.multiplier, opened_on)
+        mark_time = self._marks[request.instrument_id.key].at
+        self._book(request.instrument_id, delta, price, spec.multiplier, mark_time)
         total = state.filled_quantity + quantity
         average = (
             price
@@ -436,14 +447,19 @@ class SimDerivativesBroker:
         delta: Decimal,
         price: Decimal,
         multiplier: Decimal,
-        on: date,
+        at: datetime,
     ) -> None:
         """Apply a signed fill to the position; realised P&L goes to cash.
 
-        A new or flipped position starts accruing carry from ``on`` (a UTC day).
+        ``at`` is the mark time of the fill. Before an existing position changes, its carry
+        is settled up to that UTC day, so closing or flipping never drops the unsettled days.
+        A new or flipped position then starts accruing from that day.
         """
 
         key = instrument_id.key
+        on = at.astimezone(UTC).date()
+        if key in self._positions:
+            self._charges.extend(self._daily_carry(key, on, at))
         old = self._positions.get(key, _Position(instrument_id, _ZERO, _ZERO))
         new_quantity = old.quantity + delta
         if old.quantity == 0 or (old.quantity > 0) == (delta > 0):
@@ -513,6 +529,7 @@ class SimDerivativesBroker:
         mark = self._mark_of(key, position)
         if today >= spec.expiry:
             self._system_fill(position.instrument_id, -position.quantity, mark, "EXPIRY", now)
+            self._cancel_open_orders(position.instrument_id, f"{symbol} expired unrolled", now)
             _log.warning("%s expired unrolled on %s: closed at last mark %s", symbol, today, mark)
             return None
         roll_days = spec.roll_days_before_expiry
@@ -552,10 +569,37 @@ class SimDerivativesBroker:
             fee = abs(position.quantity) * price * self._multiplier(position) * self._fee_rate
             symbol = position.instrument_id.symbol
             self._system_fill(position.instrument_id, -position.quantity, price, "LIQ", now)
+            self._cancel_open_orders(position.instrument_id, f"{symbol} liquidated", now)
             charges.append(self._charge(symbol, "liquidation", -fee, now))
         if self._cash < 0:
             _log.error("liquidation left a deficit: cash %s", self._cash)
         return charges
+
+    def _cancel_open_orders(self, instrument_id: InstrumentId, why: str, at: datetime) -> None:
+        """Cancel resting orders for an instrument the broker has just closed out."""
+
+        for client_order_id, state in tuple(self._orders.items()):
+            if state.status in _OPEN and state.instrument_id == instrument_id:
+                self._orders[client_order_id] = state.model_copy(
+                    update={
+                        "status": OrderStatus.CANCELLED,
+                        "reason": f"cancelled by broker: {why}",
+                        "updated_at": at,
+                    }
+                )
+
+    def _expired(self, instrument_id: InstrumentId) -> str | None:
+        """Why an unrolled contract cannot trade at its latest mark's UTC date, if expired."""
+
+        spec = self._contracts[instrument_id.symbol]
+        mark = self._marks.get(instrument_id.key)
+        if spec.expiry is None or mark is None:
+            return None
+        if f"{instrument_id.symbol}@{spec.expiry.isoformat()}" in self._rolled:
+            return None
+        if mark.at.astimezone(UTC).date() < spec.expiry:
+            return None
+        return f"contract {instrument_id.symbol} expired on {spec.expiry.isoformat()} (not rolled)"
 
     def _system_fill(
         self,
@@ -568,7 +612,7 @@ class SimDerivativesBroker:
         """Book a broker-initiated fill (roll, expiry, liquidation); its fee is in the charge."""
 
         spec = self._contracts[instrument_id.symbol]
-        self._book(instrument_id, delta, price, spec.multiplier, at.astimezone(UTC).date())
+        self._book(instrument_id, delta, price, spec.multiplier, at)
         tag = f"{prefix}-{instrument_id.symbol}-{uuid4().hex[:12]}"
         self._fills.append(
             ExecutionFill(

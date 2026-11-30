@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from quant_os_core.backtesting.models import OrderSide
+from quant_os_core.backtesting.models import OrderSide, OrderStatus, OrderType
 from quant_os_core.execution.contracts import ContractSpec, load_contracts
 from quant_os_core.execution.models import BrokerOrderRequest
 from quant_os_core.execution.sim_derivatives import CarryCharge, SimDerivativesBroker
@@ -297,3 +297,108 @@ def test_roll_and_liquidation_survive_restart(tmp_path: Path) -> None:
     assert restored.account().cash == Decimal("-2000")
     assert restored.fills()[-1].client_order_id.startswith("LIQ-")
     assert restored.carry_charges()[-1].kind == "liquidation"
+
+
+# ---- fix round 1: settle on close/flip, cancel orphans, reject expired -----------------
+def _resting(
+    cid: str, symbol: str, side: OrderSide, qty: str, **extra: object
+) -> BrokerOrderRequest:
+    return BrokerOrderRequest(
+        client_order_id=cid,
+        instrument_id=_iid(symbol),
+        side=side,
+        quantity=Decimal(qty),
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def test_close_before_accrue_settles_last_night() -> None:
+    broker = _broker(_spy())
+    broker.update_mark(_iid("SPY"), Decimal("500"), T0)
+    _trade(broker, "b1", "SPY", OrderSide.SELL, "10")  # short 5000, borrow 3%
+    broker.update_mark(_iid("SPY"), Decimal("500"), T0 + DAY)
+    _trade(broker, "b2", "SPY", OrderSide.BUY, "10")  # covered at D+1's mark, before accrue
+    (charge,) = broker.carry_charges()
+    assert charge == CarryCharge("SPY", "borrow", Decimal("-0.4110"), T0 + DAY)  # one night
+    assert broker.account().cash == Decimal("100000") - Decimal("0.4110")
+    assert broker.accrue(T0 + DAY) == ()  # nothing charged twice
+
+
+def test_flip_settles_the_old_side() -> None:
+    broker = _broker(_perp())
+    perp = _iid("BTC-PERP")
+    broker.update_mark(perp, Decimal("10000"), T0)
+    _trade(broker, "p1", "BTC-PERP", OrderSide.BUY, "1")
+    broker.update_mark(perp, Decimal("10000"), T0 + DAY)
+    _trade(broker, "p2", "BTC-PERP", OrderSide.SELL, "2")  # long 1 -> short 1
+    (settled,) = broker.carry_charges()
+    assert (settled.kind, settled.amount) == ("funding", Decimal("-1.0000"))  # the long's night
+    (next_night,) = broker.accrue(T0 + 2 * DAY)
+    assert next_night.amount == Decimal("1.0000")  # the short receives from the flip day on
+
+
+def test_liquidation_cancels_resting_orders() -> None:
+    broker = _short_spy_book()
+    spy = _iid("SPY")
+    stop = broker.submit(
+        _resting("stop", "SPY", OrderSide.BUY, "40", order_type=OrderType.STOP, stop_price="900")
+    )
+    target = broker.submit(
+        _resting("tgt", "SPY", OrderSide.BUY, "40", order_type=OrderType.LIMIT, limit_price="400")
+    )
+    assert stop.status is OrderStatus.PENDING and target.status is OrderStatus.PENDING
+    broker.update_mark(spy, Decimal("800"), T0)
+    broker.accrue(T0)  # liquidated
+    assert broker.open_orders() == ()
+    for cid in ("stop", "tgt"):
+        state = broker.order(cid)
+        assert state is not None and state.status is OrderStatus.CANCELLED
+        assert state.reason is not None and "liquidated" in state.reason
+    broker.update_mark(spy, Decimal("950"), T0)  # would have triggered the stop
+    broker.update_mark(spy, Decimal("390"), T0)  # would have filled the target
+    assert broker.positions() == ()
+
+
+def test_expiry_close_cancels_resting_orders() -> None:
+    broker = _broker(_es(roll=None), cash="1000000")
+    es = _iid("ES")
+    broker.update_mark(es, Decimal("5000"), datetime(2027, 3, 10, 21, tzinfo=UTC))
+    _trade(broker, "e1", "ES", OrderSide.BUY, "1")
+    broker.submit(
+        _resting("es-stop", "ES", OrderSide.SELL, "1", order_type=OrderType.STOP, stop_price="4800")
+    )
+    broker.accrue(datetime(2027, 3, 19, 21, tzinfo=UTC))
+    state = broker.order("es-stop")
+    assert state is not None and state.status is OrderStatus.CANCELLED
+    assert state.reason is not None and "expired" in state.reason
+
+
+def test_order_after_expiry_rejected() -> None:
+    broker = _broker(_es(roll=None), cash="1000000")
+    es = _iid("ES")
+    broker.update_mark(es, Decimal("5000"), datetime(2027, 3, 18, 21, tzinfo=UTC))
+    resting = broker.submit(
+        _resting("lim", "ES", OrderSide.BUY, "1", order_type=OrderType.LIMIT, limit_price="4900")
+    )
+    assert resting.status is OrderStatus.PENDING  # the day before expiry: accepted
+
+    broker.update_mark(es, Decimal("4890"), datetime(2027, 3, 19, 14, tzinfo=UTC))  # mark day
+    filled_late = broker.order("lim")
+    assert filled_late is not None and filled_late.status is OrderStatus.REJECTED
+    assert filled_late.reason == "contract ES expired on 2027-03-19 (not rolled)"
+
+    late = broker.submit(_resting("late", "ES", OrderSide.BUY, "1"))
+    assert late.status is OrderStatus.REJECTED
+    assert late.reason == "contract ES expired on 2027-03-19 (not rolled)"
+    assert broker.positions() == ()
+
+
+def test_rolled_contract_still_trades_after_old_expiry() -> None:
+    broker = _broker(_es(roll=5), cash="1000000")
+    es = _iid("ES")
+    broker.update_mark(es, Decimal("5000"), datetime(2027, 3, 10, 21, tzinfo=UTC))
+    _trade(broker, "e1", "ES", OrderSide.BUY, "1")
+    broker.accrue(datetime(2027, 3, 14, 21, tzinfo=UTC))  # rolled
+    broker.update_mark(es, Decimal("5000"), datetime(2027, 3, 20, 21, tzinfo=UTC))
+    _trade(broker, "e2", "ES", OrderSide.BUY, "1")  # next contract: accepted
+    assert broker.positions()[0].quantity == Decimal("2")
