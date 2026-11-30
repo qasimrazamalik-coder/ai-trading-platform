@@ -267,11 +267,22 @@ def test_unrestricted_step_never_writes_halal_state(tmp_path: Path) -> None:
     }
 
 
+def _with_unpriced_contract(tmp_path: Path, config: dict[str, Any]) -> None:
+    """Add NODATA: a unit-multiplier contract with data_available=false (no price series)."""
+
+    seed = json.loads(SEED_CONTRACTS.read_text("utf-8"))
+    seed["contracts"]["NODATA"] = {**seed["contracts"]["SPY"], "data_available": False}
+    path = tmp_path / "contracts_nodata.json"
+    path.write_text(json.dumps(seed), "utf-8")
+    config["contracts_path"] = str(path)
+    config["universe"].append({"symbol": "NODATA", "asset_class": "etf"})
+
+
 def test_feed_marks_skips_symbols_without_a_tradable_contract(tmp_path: Path) -> None:
     config = _unr_config(tmp_path)
-    config["universe"].append({"symbol": "ES", "asset_class": "etf"})  # no price data
+    _with_unpriced_contract(tmp_path, config)
     trader, _ = run_paper.build_trader(config)
-    run_paper.feed_marks(trader, {"SPY": _bars(0), "ES": _bars(1)})
+    run_paper.feed_marks(trader, {"SPY": _bars(0), "NODATA": _bars(1)})
     broker = trader.broker
     assert isinstance(broker, SimDerivativesBroker)
     spy = InstrumentId(venue="ALPACA", symbol="SPY")
@@ -280,7 +291,7 @@ def test_feed_marks_skips_symbols_without_a_tradable_contract(tmp_path: Path) ->
     )
     assert broker.submit(request).status is OrderStatus.FILLED  # SPY got its mark
     events = trader.store.recent("events")
-    assert any("ES" in row["message"] and "no price data" in row["message"] for row in events)
+    assert any("NODATA" in row["message"] and "no price data" in row["message"] for row in events)
 
 
 def test_switch_out_of_unrestricted_needs_flat_sim_broker(tmp_path: Path) -> None:
@@ -538,13 +549,13 @@ def test_unrestricted_skips_symbols_without_a_tradable_contract(
     from quant_os_core.ops.resilience import CircuitBreaker
 
     config = _unr_config(tmp_path)
-    config["universe"].append({"symbol": "ES", "asset_class": "etf"})  # data_available=false
+    _with_unpriced_contract(tmp_path, config)
     trader, _ = run_paper.build_trader(config)
     stocks, _ = _fake_sources(monkeypatch, {"SPY": _bars(0)}, {"BTC/USD": _bars(5)})
     out = run_paper.fetch_bars(trader, "1Day", 30, CircuitBreaker("data", failure_threshold=3))
-    assert "ES" not in out and "ES" not in stocks.calls  # never priced from a guess
+    assert "NODATA" not in out and "NODATA" not in stocks.calls  # never priced from a guess
     events = [row["message"] for row in trader.store.recent("events")]
-    assert any(m.startswith("ES:") and "no price data" in m for m in events)
+    assert any(m.startswith("NODATA:") and "no price data" in m for m in events)
 
 
 def test_halal_still_fetches_by_its_own_symbols(

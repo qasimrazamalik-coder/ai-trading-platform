@@ -18,7 +18,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -293,7 +293,16 @@ def unrestricted_max_leverage(config: dict[str, Any]) -> Decimal:
     """``unrestricted.max_leverage``: the one value the broker and the risk limits both use."""
 
     unrestricted = config.get("unrestricted") or {}
-    return Decimal(str(unrestricted.get("max_leverage", UNRESTRICTED_DEFAULT_LEVERAGE)))
+    raw = unrestricted.get("max_leverage", UNRESTRICTED_DEFAULT_LEVERAGE)
+    try:
+        if isinstance(raw, bool) or raw is None:
+            raise InvalidOperation
+        value = Decimal(str(raw).strip())
+        if not value.is_finite():
+            raise InvalidOperation
+    except InvalidOperation:
+        raise ValueError(f"unrestricted.max_leverage must be a number, got {raw!r}") from None
+    return value
 
 
 def _risk_limits(config: dict[str, Any]) -> RiskLimits:
@@ -354,10 +363,14 @@ def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
         "max_position_fraction": str(Decimal(str(values["max_position_pct"])) / pct),
         "max_trades_per_day": int(values["max_trades_per_day"]),
     }
-    out["unrestricted"] = {
-        **(out.get("unrestricted") or {}),
-        "max_leverage": str(values["unrestricted.max_leverage"]),
-    }
+    unrestricted = dict(out.get("unrestricted") or {})
+    unrestricted["max_leverage"] = str(  # the panel can only tighten the config's value
+        min(
+            unrestricted_max_leverage(out),
+            Decimal(str(values["unrestricted.max_leverage"])),
+        )
+    )
+    out["unrestricted"] = unrestricted
     out["risk_overrides"] = {
         "max_daily_loss_fraction": str(Decimal(str(values["daily_loss_limit_pct"])) / pct),
         "max_drawdown_fraction": str(Decimal(str(values["max_drawdown_pct"])) / pct),
@@ -401,6 +414,21 @@ SIM_FEE_RATE = Decimal("0.0005")
 SIM_SLIPPAGE_BPS = Decimal("1")
 
 
+def _require_unit_contracts(config: dict[str, Any], contracts: dict[str, Any]) -> None:
+    """Fail closed: the risk engine sizes and caps on quantity x price, so a contract with a
+    multiplier or price scale other than 1 would have its exposure understated."""
+
+    by_symbol = {symbol.upper(): spec for symbol, spec in contracts.items()}
+    for symbol in _universe(config):
+        spec = by_symbol.get(symbol)
+        if spec is not None and (spec.multiplier != 1 or spec.price_scale != 1):
+            raise ValueError(
+                f"{symbol}: multiplier {spec.multiplier}, price_scale {spec.price_scale}; "
+                "risk engine is not multiplier-aware yet, so unrestricted mode refuses "
+                "contracts whose multiplier or price_scale is not 1"
+            )
+
+
 def _paper_broker(
     config: dict[str, Any], store: StateStore
 ) -> AlpacaPaperBroker | SimDerivativesBroker:
@@ -411,8 +439,10 @@ def _paper_broker(
     """
 
     if shariah_mode(config) == "unrestricted":
+        contracts = load_contracts(Path(config.get("contracts_path", "config/contracts.json")))
+        _require_unit_contracts(config, contracts)
         return SimDerivativesBroker(
-            load_contracts(Path(config.get("contracts_path", "config/contracts.json"))),
+            contracts,
             SIM_INITIAL_CASH,
             SIM_FEE_RATE,
             SIM_SLIPPAGE_BPS,

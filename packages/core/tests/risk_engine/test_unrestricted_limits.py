@@ -84,11 +84,14 @@ def test_max_leverage_above_ceiling_refused(tmp_path: Path) -> None:
 
 def test_settings_value_reaches_both_risk_limits_and_broker(tmp_path: Path) -> None:
     path = tmp_path / "s.json"
-    SettingsStore(path).save({KEY: "3", "shariah_mode": "unrestricted"})
+    SettingsStore(path).save({KEY: "1.5", "shariah_mode": "unrestricted"})
     config = run_paper.apply_settings(_config(), path)
-    assert config["unrestricted"]["max_leverage"] == "3"
-    assert run_paper._risk_limits(config).max_gross_leverage == Decimal("3")
-    assert run_paper.unrestricted_max_leverage(config) == Decimal("3")
+    assert config["unrestricted"]["max_leverage"] == "1.5"
+    assert run_paper._risk_limits(config).max_gross_leverage == Decimal("1.5")
+    assert run_paper.unrestricted_max_leverage(config) == Decimal("1.5")
+    # a looser saved value never lifts the default 2.0 the config falls back to
+    SettingsStore(path).save({KEY: "3"})
+    assert run_paper.apply_settings(_config(), path)["unrestricted"]["max_leverage"] == "2.0"
 
 
 def test_position_cap_on_notional_for_short() -> None:
@@ -118,7 +121,8 @@ def test_position_cap_on_notional_for_short() -> None:
         mark_prices={"SPY": Decimal("100"), **{s: Decimal("100") for s in "ABCDE"}},
     )
     rejected = RiskEngine(tight).evaluate(intent, full)  # gross already 1.0x
-    assert not rejected.approved
+    assert rejected.action is RiskAction.REJECT
+    assert rejected.reasons == ("portfolio limits leave no capacity",)
 
 
 def test_daily_loss_lock_counts_unrealised_short_loss() -> None:
@@ -157,3 +161,106 @@ def test_daily_loss_lock_counts_unrealised_short_loss() -> None:
     assert "daily loss limit" in locked.reasons[0]
     # control: a cash-based equity would have let the entry through
     assert engine.evaluate(entry, context(account.cash)).approved
+
+
+def _short_book(symbols: str, quantity: str) -> RiskContext:
+    marks = {s: Decimal("100") for s in symbols}
+    return RiskContext(
+        equity=Decimal("100000"),
+        peak_equity=Decimal("100000"),
+        start_of_day_equity=Decimal("100000"),
+        positions=tuple(RiskPosition(s, Decimal(quantity), Decimal("100")) for s in symbols),
+        mark_prices=marks,
+    )
+
+
+@pytest.mark.parametrize(
+    ("symbols", "quantity", "label"),
+    [
+        ("A", "-300", "one short at 30% of equity, over the 20% position cap"),
+        ("ABCDEF", "-200", "six shorts at 120% gross, over the 1.0x leverage cap"),
+    ],
+)
+def test_reducing_and_closing_an_over_cap_short_is_allowed(
+    symbols: str, quantity: str, label: str
+) -> None:
+    engine = RiskEngine(unrestricted_risk_limits(Decimal("1.0")))
+    held = abs(Decimal(quantity))
+    context = _short_book(symbols, quantity)
+    for size in (held / 2, held):  # a partial cover, then the full close
+        cover = OrderIntent(source="s", strategy_id="t", symbol="A", side=Side.BUY, quantity=size)
+        result = engine.evaluate(cover, context)
+        assert result.action is RiskAction.APPROVE, label
+        assert result.approved_quantity == size, label
+    add = OrderIntent(
+        source="s", strategy_id="t", symbol="A", side=Side.SELL, quantity=Decimal("1")
+    )
+    assert not engine.evaluate(add, context).approved  # adding to it is still refused
+
+
+def test_unrestricted_trader_risk_per_trade_comes_from_the_dial(tmp_path: Path) -> None:
+    # unrestricted does not change the dial policy: balanced 1% per trade, day trading 0.5%
+    def trader(**extra: Any) -> Any:
+        config = {
+            "shariah_mode": "unrestricted",
+            "state": str(tmp_path / f"s{len(extra)}" / "trading.db"),
+            "board": str(tmp_path / "b.db"),
+            "contracts_path": str(SEED),
+            "universe": [{"symbol": "SPY", "asset_class": "etf"}],
+            **extra,
+        }
+        (tmp_path / f"s{len(extra)}").mkdir()
+        return run_paper.build_trader(config)[0]
+
+    assert trader().pipeline.governor.policy.risk_per_trade == Decimal("0.01")
+    assert trader(day_trading=True).pipeline.governor.policy.risk_per_trade == Decimal("0.005")
+
+
+@pytest.mark.parametrize("symbol", ["ES", "GC", "CL", "EURUSD", "XAUUSD"])
+def test_unrestricted_refuses_contracts_the_risk_engine_cannot_size(
+    tmp_path: Path, symbol: str
+) -> None:
+    config = {
+        "shariah_mode": "unrestricted",
+        "state": str(tmp_path / "trading.db"),
+        "board": str(tmp_path / "b.db"),
+        "contracts_path": str(SEED),
+        "universe": [{"symbol": symbol, "asset_class": "etf"}],
+    }
+    with pytest.raises(ValueError, match=rf"{symbol}.*not multiplier-aware yet"):
+        run_paper.build_trader(config)
+
+
+def test_unrestricted_backtest_replay_refuses_multiplier_contracts(tmp_path: Path) -> None:
+    from quant_os_core.ops.bot_backtest import replay
+
+    config = {
+        "shariah_mode": "unrestricted",
+        "contracts_path": str(SEED),
+        "universe": [{"symbol": "ES", "asset_class": "etf"}],
+    }
+    with pytest.raises(ValueError, match=r"ES.*not multiplier-aware yet"):
+        replay(config, {"ES": []}, Decimal("100000"))
+
+
+def test_settings_can_only_tighten_the_configured_leverage(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    SettingsStore(path).save({KEY: "2.0", "shariah_mode": "unrestricted"})
+    tighter = run_paper.apply_settings(_config(unrestricted={"max_leverage": "1.5"}), path)
+    assert tighter["unrestricted"]["max_leverage"] == "1.5"
+    assert run_paper._risk_limits(tighter).max_gross_leverage == Decimal("1.5")
+    SettingsStore(path).save({KEY: "1.2"})
+    assert (
+        run_paper.apply_settings(_config(unrestricted={"max_leverage": "1.5"}), path)[
+            "unrestricted"
+        ]["max_leverage"]
+        == "1.2"
+    )
+
+
+@pytest.mark.parametrize("bad", [True, None, "abc", "NaN", "Infinity", ""])
+def test_unparseable_leverage_names_the_setting(bad: Any) -> None:
+    with pytest.raises(ValueError, match=r"unrestricted\.max_leverage"):
+        run_paper.unrestricted_max_leverage({"unrestricted": {"max_leverage": bad}})
+    with pytest.raises(ValueError, match=r"unrestricted\.max_leverage"):
+        run_paper._risk_limits(_config(unrestricted={"max_leverage": bad}))
