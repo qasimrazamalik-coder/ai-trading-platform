@@ -481,3 +481,86 @@ def test_paper_trader_passes_its_destination_to_the_pipeline(tmp_path: Path) -> 
         seen.clear()
         trader.step(T0, {"SPUS": [Bar(T0, Decimal("101"), Decimal("99"), Decimal("100"))]})
         assert seen == [expected]
+
+
+# ---- fix round 1: unrestricted contracts are priced from their data_symbol series ----
+class _KnownSeriesSource:
+    """Fake Alpaca bars source that only has the series it is given (no network)."""
+
+    def __init__(self, known: dict[str, list[Bar]]) -> None:
+        self.known = known
+        self.calls: list[str] = []
+
+    def bars(self, symbol: str, start: str, stop: str, timeframe: str) -> list[Bar]:
+        self.calls.append(symbol)
+        if symbol not in self.known:
+            raise LookupError(f"no series {symbol}")
+        return self.known[symbol]
+
+
+def _fake_sources(
+    monkeypatch: pytest.MonkeyPatch, stocks: dict[str, list[Bar]], crypto: dict[str, list[Bar]]
+) -> tuple[_KnownSeriesSource, _KnownSeriesSource]:
+    stock_source, crypto_source = _KnownSeriesSource(stocks), _KnownSeriesSource(crypto)
+    monkeypatch.setattr(run_paper, "AlpacaBars", lambda key, secret: stock_source)
+    monkeypatch.setattr(run_paper, "AlpacaCryptoBars", lambda key, secret: crypto_source)
+    monkeypatch.setattr(run_paper, "retry", lambda fn: fn())
+    return stock_source, crypto_source
+
+
+def test_unrestricted_fetches_the_data_symbol_and_keys_by_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quant_os_core.ops.resilience import CircuitBreaker
+
+    trader, _ = run_paper.build_trader(_unr_config(tmp_path))
+    btc, spy = _bars(5), _bars(0)
+    # BTC-PERP's data_symbol is BTC-USD; Alpaca's crypto feed names that series BTC/USD.
+    stocks, crypto = _fake_sources(monkeypatch, {"SPY": spy}, {"BTC/USD": btc})
+    out = run_paper.fetch_bars(trader, "1Day", 30, CircuitBreaker("data", failure_threshold=3))
+    assert out == {"SPY": spy, "BTC-PERP": btc}  # keyed by the contract symbol
+    assert crypto.calls == ["BTC/USD"] and stocks.calls == ["SPY"]
+    run_paper.feed_marks(trader, out)
+    broker = trader.broker
+    assert isinstance(broker, SimDerivativesBroker)
+    perp = InstrumentId(venue="ALPACA", symbol="BTC-PERP")
+    request = BrokerOrderRequest(
+        client_order_id="p1", instrument_id=perp, side=OrderSide.BUY, quantity=Decimal("0.01")
+    )
+    filled = broker.submit(request)
+    assert filled.status is OrderStatus.FILLED  # BTC-PERP got a mark from the BTC-USD series
+    assert filled.average_fill_price == btc[-1].close * Decimal("1.0001")  # 1 bp slippage
+
+
+def test_unrestricted_skips_symbols_without_a_tradable_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quant_os_core.ops.resilience import CircuitBreaker
+
+    config = _unr_config(tmp_path)
+    config["universe"].append({"symbol": "ES", "asset_class": "etf"})  # data_available=false
+    trader, _ = run_paper.build_trader(config)
+    stocks, _ = _fake_sources(monkeypatch, {"SPY": _bars(0)}, {"BTC/USD": _bars(5)})
+    out = run_paper.fetch_bars(trader, "1Day", 30, CircuitBreaker("data", failure_threshold=3))
+    assert "ES" not in out and "ES" not in stocks.calls  # never priced from a guess
+    events = [row["message"] for row in trader.store.recent("events")]
+    assert any(m.startswith("ES:") and "no price data" in m for m in events)
+
+
+def test_halal_still_fetches_by_its_own_symbols(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quant_os_core.ops.resilience import CircuitBreaker
+
+    monkeypatch.setenv("APCA_API_KEY_ID", "paper-key")
+    monkeypatch.setenv("APCA_API_SECRET_KEY", "paper-secret")
+    example = Path(__file__).resolve().parents[4] / "examples" / "paper.json"
+    config = json.loads(example.read_text()) | {
+        "state": str(tmp_path / "t.db"),
+        "board": str(tmp_path / "b.db"),
+    }
+    trader, _ = run_paper.build_trader(config)
+    stocks, crypto = _fake_sources(monkeypatch, {"AAPL": _bars(0)}, {"BTC/USD": _bars(5)})
+    out = run_paper.fetch_bars(trader, "1Day", 30, CircuitBreaker("data", failure_threshold=3))
+    assert set(out) == {"AAPL", "BTC/USD"}
+    assert stocks.calls == ["AAPL"] and crypto.calls == ["BTC/USD"]

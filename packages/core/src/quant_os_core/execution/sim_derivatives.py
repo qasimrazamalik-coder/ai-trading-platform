@@ -194,6 +194,14 @@ class SimDerivativesBroker:
             for key, p in self._positions.items()
         )
 
+    def data_symbol(self, symbol: str) -> str:
+        """The price series a contract is marked from; ``ValueError`` if it has none."""
+
+        reason = self._untradable(InstrumentId(venue="SIM", symbol=symbol))
+        if reason is not None:
+            raise ValueError(reason)
+        return self._contracts[symbol.upper()].data_symbol
+
     def fills(self) -> tuple[ExecutionFill, ...]:
         return tuple(self._fills)
 

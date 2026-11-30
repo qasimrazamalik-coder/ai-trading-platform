@@ -528,7 +528,8 @@ def fetch_bars(
     stop = end.date().isoformat()
     key, secret = os.environ.get("APCA_API_KEY_ID", ""), os.environ.get("APCA_API_SECRET_KEY", "")
     stocks, crypto = AlpacaBars(key, secret), AlpacaCryptoBars(key, secret)
-    out: dict[str, Sequence[Bar]] = {}
+    sim = getattr(trader, "broker", None)
+    out: dict[str, Sequence[Bar]] = {}  # keyed by universe symbol, whatever series priced it
     for symbol, item in trader.universe.items():
         if csv_paths and symbol in csv_paths:  # e.g. PSX bars exported from your broker
             try:
@@ -536,10 +537,20 @@ def fetch_bars(
             except (OSError, KeyError, ValueError) as exc:
                 trader.store.log("warning", "data", f"{symbol} csv: {exc!r}")
             continue
-        source = crypto if item.instrument.asset_class is AssetClass.CRYPTO else stocks
+        is_crypto = item.instrument.asset_class is AssetClass.CRYPTO
+        source = crypto if is_crypto else stocks
+        series = symbol
+        if isinstance(sim, SimDerivativesBroker):  # unrestricted: price from the spec's series
+            try:
+                series = sim.data_symbol(symbol)
+            except ValueError as exc:
+                trader.store.log("warning", "data", f"{symbol}: {exc}")
+                continue
+            if is_crypto:  # Alpaca's crypto feed names BTC-USD as BTC/USD
+                series = series.replace("-", "/")
 
-        def load(source: Any = source, symbol: str = symbol) -> list[Bar]:
-            return retry(lambda: source.bars(symbol, start, stop, timeframe))
+        def load(source: Any = source, series: str = series) -> list[Bar]:
+            return retry(lambda: source.bars(series, start, stop, timeframe))
 
         try:
             out[symbol] = breaker.call(load)
