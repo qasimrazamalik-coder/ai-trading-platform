@@ -72,8 +72,8 @@ from quant_os_core.execution.models import (
     ExecutionFill,
 )
 from quant_os_core.instruments import InstrumentId
+from quant_os_core.risk_engine.models import MAX_LEVERAGE_CEILING
 
-MAX_LEVERAGE_CEILING = Decimal("5.0")  # hard ceiling in code; no setting can raise it
 BOOK_KEY = "sim_broker:book"
 _OPEN = frozenset({OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED})
 _FINAL = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})

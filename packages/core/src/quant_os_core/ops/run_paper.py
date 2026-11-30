@@ -44,6 +44,10 @@ from quant_os_core.ops.signals import CoreTrendSignal, DonchianBreakout, Forecas
 from quant_os_core.ops.state import StateStore
 from quant_os_core.ops.watchdogs import default_watchdogs
 from quant_os_core.risk_engine import RiskEngine, RiskLimits, default_protections
+from quant_os_core.risk_engine.models import (
+    UNRESTRICTED_DEFAULT_LEVERAGE,
+    unrestricted_risk_limits,
+)
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
@@ -285,21 +289,37 @@ def _profile(config: dict[str, Any]) -> ShariahProfile:
     )
 
 
+def unrestricted_max_leverage(config: dict[str, Any]) -> Decimal:
+    """``unrestricted.max_leverage``: the one value the broker and the risk limits both use."""
+
+    unrestricted = config.get("unrestricted") or {}
+    return Decimal(str(unrestricted.get("max_leverage", UNRESTRICTED_DEFAULT_LEVERAGE)))
+
+
 def _risk_limits(config: dict[str, Any]) -> RiskLimits:
-    """Halal risk limits, tightened (never loosened) by the owner's settings."""
+    """Halal risk limits, tightened (never loosened) by the owner's settings.
+
+    Unrestricted mode swaps in ``unrestricted_risk_limits`` (leverage from
+    ``unrestricted.max_leverage``, shorts allowed); halal and conventional are unchanged.
+    """
 
     base = halal_risk_limits()
     tighter = config.get("risk_overrides") or {}
-    return halal_risk_limits(
-        max_daily_loss_fraction=min(
-            base.max_daily_loss_fraction,
-            Decimal(str(tighter.get("max_daily_loss_fraction", base.max_daily_loss_fraction))),
-        ),
-        max_drawdown_fraction=min(
-            base.max_drawdown_fraction,
-            Decimal(str(tighter.get("max_drawdown_fraction", base.max_drawdown_fraction))),
-        ),
+    daily = min(
+        base.max_daily_loss_fraction,
+        Decimal(str(tighter.get("max_daily_loss_fraction", base.max_daily_loss_fraction))),
     )
+    drawdown = min(
+        base.max_drawdown_fraction,
+        Decimal(str(tighter.get("max_drawdown_fraction", base.max_drawdown_fraction))),
+    )
+    if shariah_mode(config) == "unrestricted":
+        return replace(
+            unrestricted_risk_limits(unrestricted_max_leverage(config)),
+            max_daily_loss_fraction=daily,
+            max_drawdown_fraction=drawdown,
+        )
+    return halal_risk_limits(max_daily_loss_fraction=daily, max_drawdown_fraction=drawdown)
 
 
 def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -333,6 +353,10 @@ def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
         "risk_per_trade": str(Decimal(str(values["risk_per_trade_pct"])) / pct),
         "max_position_fraction": str(Decimal(str(values["max_position_pct"])) / pct),
         "max_trades_per_day": int(values["max_trades_per_day"]),
+    }
+    out["unrestricted"] = {
+        **(out.get("unrestricted") or {}),
+        "max_leverage": str(values["unrestricted.max_leverage"]),
     }
     out["risk_overrides"] = {
         "max_daily_loss_fraction": str(Decimal(str(values["daily_loss_limit_pct"])) / pct),
@@ -387,13 +411,12 @@ def _paper_broker(
     """
 
     if shariah_mode(config) == "unrestricted":
-        unrestricted = config.get("unrestricted") or {}
         return SimDerivativesBroker(
             load_contracts(Path(config.get("contracts_path", "config/contracts.json"))),
             SIM_INITIAL_CASH,
             SIM_FEE_RATE,
             SIM_SLIPPAGE_BPS,
-            Decimal(str(unrestricted.get("max_leverage", "2.0"))),
+            unrestricted_max_leverage(config),
             store=store,
         )
     return AlpacaPaperBroker(

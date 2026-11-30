@@ -31,6 +31,7 @@ from quant_os_core.agents.profit_engine import CostModel, RiskDial, dial_policy
 from quant_os_core.agents.trade_plan import PlanPolicy
 from quant_os_core.ops.core_loop import CoreRebalancer
 from quant_os_core.ops.signals import DonchianBreakout
+from quant_os_core.risk_engine.models import MAX_LEVERAGE_CEILING, UNRESTRICTED_DEFAULT_LEVERAGE
 from quant_os_core.shariah import ShariahProfile, halal_risk_limits
 from quant_os_core.shariah.rules import BLOCKED_ASSET_CLASSES, BLOCKED_INSTRUMENT_TYPES
 from quant_os_core.strategies.diversified_core import CoreMode
@@ -171,6 +172,18 @@ SETTINGS: tuple[Setting, ...] = (
         Decimal("2"),
         _pct(_LIMITS.max_drawdown_fraction),
         unit="%",
+    ),
+    Setting(
+        "unrestricted.max_leverage",
+        "risk",
+        "number",
+        UNRESTRICTED_DEFAULT_LEVERAGE,
+        "Gross and net leverage cap in unrestricted mode only (simulated paper book, never "
+        "live). Halal and conventional stay at 1.0. Hard ceiling 5.0 in code. Applies at the "
+        "next start.",
+        Decimal("1"),
+        MAX_LEVERAGE_CEILING,
+        unit="x",
     ),
     Setting(
         "max_trades_per_day",
