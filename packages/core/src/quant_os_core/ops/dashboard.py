@@ -129,7 +129,7 @@ def snapshot(store: StateStore) -> dict[str, Any]:
             for p in store.pending()
         ],
         "closed": closed[:30],
-        "breakdown": backtest_views.trade_breakdown(closed),
+        "breakdown": backtest_views.trade_breakdown(store.recent("closed_trades", 100_000)),
         "win_rate": wins / len(closed) if closed else None,
         "blocked_by": dict(blocked.most_common()),
         "decisions": decisions[:30],

@@ -42,6 +42,12 @@
   turn of the month, 12-month time-series momentum, volatility targeting, weekly momentum) and
   `research/backtests/matrix_unrestricted.py` (long/short, 2x leverage, margin and borrow
   costs, Black-Scholes option overlays) for the unrestricted mode.
+- Dashboard Backtests tab: every run saved by `ops.bot_backtest` (picker that follows the
+  newest run, 20-second refresh), KPIs, equity, drawdown and monthly-return charts, yearly
+  returns, results by symbol, exit reasons, a histogram of trade results, buy-and-hold
+  comparison, blocked ideas, closed trades and an all-runs table (`GET /api/backtests`,
+  `GET /api/backtests/run?id=`; ids checked so no other file can be read). The Overview adds
+  the same breakdowns and a closed-trades table for paper trading. English, Urdu and Arabic.
 - Shariah gate (AAOIFI SS21 screen, purification, no derivatives/margin/shorting), Freqtrade-style
   protections, pre-registered trade plans, analyst council and entry pipeline.
 - Exit manager, trade simulator, Alpaca/EDGAR/KMI adapters, Ollama analysts, meta-labelling and

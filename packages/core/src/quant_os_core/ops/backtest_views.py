@@ -71,6 +71,8 @@ def _entry(path: Path) -> dict[str, Any] | None:
         hit = _cache.get(path)
         if hit is not None and hit[0] == mtime:
             return hit[1]
+    if not RUN_ID.fullmatch(f"{path.parent.name}/{path.stem}"):
+        return None  # the run endpoint would refuse this id, so do not offer it
     data = _read_json(path)
     if data is None:
         return None

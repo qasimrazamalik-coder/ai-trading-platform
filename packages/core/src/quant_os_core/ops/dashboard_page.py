@@ -231,7 +231,7 @@ const $=id=>document.getElementById(id);const LC=window.LightweightCharts;
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const N=v=>`<bdi class="n">${esc(v)}</bdi>`;
-const pct=x=>x==null?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null?"\\u2013":Number(x).toFixed(2);
+const pct=x=>x==null||isNaN(x)?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null||x===""||isNaN(x)?"\\u2013":Number(x).toFixed(2);
 const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
 const EN={kpi_mode:"Mode",mode_halal:"Halal",mode_conventional:"Conventional (not halal)",mode_unrestricted:"Unrestricted (not halal, paper only)",kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
 let I={lang:"en",dir:"ltr",speech:"en-US",strings:{}};const t=(k,v)=>{let s=I.strings[k]??EN[k]??k;for(const n in v||{})s=s.split("{"+n+"}").join(v[n]);return s};
@@ -441,7 +441,7 @@ function breakdown(b,sym,reason,dist){const none=`<p class="empty">${esc(t("empt
  $(reason).innerHTML=barRows(Object.entries(b.by_reason).map(([k,n])=>[xr(k),n,String(n),k==="stop_loss"?"neg":k==="take_profit"?"pos":""]));
  $(dist).innerHTML=barRows(b.distribution.map(d=>[edge(d.lo,d.hi),d.count,String(d.count),d.hi!=null&&d.hi<=0?"neg":"pos"]))+`<p class="muted">${esc(t("dist_fmt",{wins:b.wins,losses:b.losses,avg_win:pct(b.avg_win),avg_loss:pct(b.avg_loss),net:money(Number(b.net_pnl))}))}</p>`}
 function tradeTable(rows){if(!rows.length)return `<p class="empty">${esc(t("empty_closed"))}</p>`;
- return tbl(["th_closed_at","th_symbol","th_quantity","th_entry","th_exit","th_reason","th_return","th_pnl"],rows.map(x=>{const pl=x.entry_price==null||x.exit_price==null?NaN:Number(x.quantity)*(Number(x.exit_price)-Number(x.entry_price))-Number(x.fees||0);
+ return tbl(["th_closed_at","th_symbol","th_quantity","th_entry","th_exit","th_reason","th_return","th_pnl"],rows.map(x=>{const pl=[x.quantity,x.entry_price,x.exit_price].some(v=>v==null||v==="")?NaN:Number(x.quantity)*(Number(x.exit_price)-Number(x.entry_price))-Number(x.fees||0);
   return `<tr><td>${N(ts(x.exit_time))}</td><td>${N(x.symbol)}</td><td>${N(x.quantity)}</td><td>${N(num(x.entry_price))}</td><td>${N(num(x.exit_price))}</td><td>${esc(xr(x.exit_reason))}</td><td class="${sign(x.profit_ratio)}">${N(pct(Number(x.profit_ratio)))}</td><td class="${isNaN(pl)?"":sign(pl)}">${N(isNaN(pl)?"\u2013":money(pl))}</td></tr>`}))}
 let bruns=[],bsel=null,bdata=null;
 const runLabel=r=>`${ts(r.run_at)} \u00b7 ${r.strategy} \u00b7 $${r.cash} \u00b7 ${r.total_return}`;
@@ -471,10 +471,10 @@ async function loadRuns(){try{const r=await fetch("/api/backtests");if(!r.ok)thr
  const keep=$("bsel").value;$("bsel").innerHTML=bruns.length?bruns.map(x=>`<option value="${esc(x.id)}">${esc(runLabel(x))}</option>`).join(""):`<option value="">${esc(t("empty_runs"))}</option>`;
  const want=bruns.length?($("bfollow").checked||!bruns.some(x=>x.id===keep)?bruns[0].id:keep):null;if(want)$("bsel").value=want;
  $("bstat").textContent=t("updated_at",{time:new Date().toLocaleTimeString(locale())});
- if(!want){bsel=null;bdata=null;drawRuns();drawRun()}else if(want!==bsel)await loadRun(want);else drawRuns()}
+ if(!want){bsel=null;bdata=null;drawRuns();drawRun()}else if(want!==bsel||!bdata||!bdata.equity.length)await loadRun(want);else drawRuns()}
 $("bsel").onchange=()=>{if(!$("bsel").value)return;$("bfollow").checked=false;loadRun($("bsel").value)};
 $("bfollow").onchange=()=>{if($("bfollow").checked)loadRuns()};
-LOADERS.backtests=()=>loadRuns().then(fitB);setInterval(()=>{if(!$("backtests").hidden)loadRuns()},20000);
+LOADERS.backtests=()=>loadRuns().then(()=>{if(bdata){drawRuns();drawRun()}});setInterval(()=>{if(!$("backtests").hidden)loadRuns()},20000);
 
 /* ---- language ---- */
 function apply(){const h=document.documentElement;h.lang=I.lang;h.dir=I.dir;document.title=t("app_title");
@@ -483,7 +483,7 @@ function apply(){const h=document.documentElement;h.lang=I.lang;h.dir=I.dir;docu
  document.querySelectorAll("[data-ip]").forEach(el=>{el.placeholder=t(el.dataset.ip);el.setAttribute("aria-label",t(el.dataset.ip))});
  document.querySelectorAll("[data-ia]").forEach(el=>el.setAttribute("aria-label",t(el.dataset.ia)));
  listening(!!rec);rateLine();Object.keys(results).forEach(renderOut);if(last)state(last);
- drawJournal();drawLedger();drawBt();if(rdata)loadRules();drawSettings();if(bsel){drawRuns();drawRun()}}
+ drawJournal();drawLedger();drawBt();if(rdata)loadRules();drawSettings();if(bsel&&!$("backtests").hidden){drawRuns();drawRun()}}
 async function setLang(code){try{const r=await fetch("/api/i18n?lang="+encodeURIComponent(code));if(r.ok)I=await r.json()}catch(e){}
  $("lang").value=I.lang;store.set("qos.lang",I.lang);apply()}
 $("lang").onchange=()=>setLang($("lang").value);
