@@ -12,9 +12,33 @@ reason in the order state. Nothing is ever priced from a guess. An order that ad
 is rejected when it would take gross notional above ``equity x max_leverage`` (the buying
 power) or initial margin above equity; orders that reduce exposure are never blocked.
 
-Not modelled yet (Task 6): funding, financing and borrow carry, futures expiry and roll,
-maintenance-margin calls and liquidation. They plug in as an ``accrue(at)`` step that moves
-``_cash`` and closes positions through ``_book``.
+``accrue(now)`` runs once per bar, after the bar's marks, and returns the ``CarryCharge``s it
+booked. In order:
+
+1. Daily carry, charged once per UTC day for every calendar day since the position's last
+   accrual (a position opens with its accrual date set to its fill's mark date). Notional is
+   ``|qty| x mark x multiplier``. Perpetual funding is ``qty x mark x multiplier x
+   funding_rate_daily x days``, paid by longs and received by shorts when the rate is
+   positive. CFD/forex financing is ``notional x financing_rate_annual x days / 365`` and is
+   a cost on either side. Borrow is ``notional x borrow_rate_annual x days / 365`` on short
+   (negative) positions only. Each charge is quantised to 4 dp, ROUND_HALF_EVEN.
+2. Futures expiry and roll. With ``roll_days_before_expiry`` set, on or after
+   ``expiry - roll_days`` the position is rolled once per expiry: closed and re-opened at the
+   last mark (realising its P&L), with both legs' fees booked as one ``roll`` charge. The
+   next contract's expiry is not in the spec, so a rolled position stays open until
+   ``contracts.json`` names a new expiry. On or after expiry, an unrolled position (no roll
+   configured, or the roll day was missed) is closed at the last mark with no fee; it is never
+   carried past expiry.
+3. Maintenance margin. When equity falls below ``sum(notional x maintenance_margin)``, every
+   position is closed at its mark (plus adverse slippage), whatever the gap: the loss can
+   exceed any stop distance and cash can go negative by the gap loss. The snapshot then
+   shows the negative cash and equity, a deficit is logged, and no order can add exposure.
+   Each forced close's trading fee is one ``liquidation`` charge.
+
+Roll, expiry and liquidation closes appear in ``fills()`` with client order ids prefixed
+``ROLL-``, ``EXPIRY-`` and ``LIQ-``. Their fill fee is 0 because any fee is booked in the
+charge, so a charge amount is always a cash movement not already in a fill's fee or price.
+``carry_charges()`` keeps the full history.
 
 Pass ``store`` (the unrestricted state file's ``StateStore``) in paper mode: the whole book
 is saved after every change and reloaded on construction, so a restart resumes it.
@@ -24,10 +48,11 @@ Backtests leave it out and run in memory.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from decimal import Decimal
-from typing import Any, Protocol
+from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
+from typing import Any, Literal, Protocol, get_args
 from uuid import UUID, uuid4
 
 from quant_os_core.backtesting.models import OrderSide, OrderStatus, OrderType
@@ -46,6 +71,22 @@ BOOK_KEY = "sim_broker:book"
 _OPEN = frozenset({OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED})
 _FINAL = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
 _ZERO = Decimal("0")
+_CHARGE_QUANTUM = Decimal("0.0001")  # charges are quantised to 4 dp, ROUND_HALF_EVEN
+_DAYS_PER_YEAR = Decimal("365")  # ACT/365
+_BOOK_VERSION = 2
+_log = logging.getLogger(__name__)
+
+CarryKind = Literal["funding", "financing", "borrow", "roll", "liquidation"]
+
+
+@dataclass(frozen=True, slots=True)
+class CarryCharge:
+    """A cash movement booked by ``accrue``; negative is a cost to the account."""
+
+    symbol: str
+    kind: CarryKind
+    amount: Decimal
+    at: datetime
 
 
 class KeyValueStore(Protocol):
@@ -98,6 +139,9 @@ class SimDerivativesBroker:
         self._orders: dict[str, BrokerOrderState] = {}
         self._requests: dict[str, BrokerOrderRequest] = {}
         self._fills: list[ExecutionFill] = []
+        self._accrued: dict[str, date] = {}  # position key -> last UTC day carry was charged
+        self._rolled: set[str] = set()  # "SYMBOL@expiry" contracts already rolled
+        self._charges: list[CarryCharge] = []
         if store is not None:
             raw = store.get_value(BOOK_KEY)
             if raw:
@@ -187,6 +231,29 @@ class SimDerivativesBroker:
             if self._triggered(request, mark):
                 self._fill(request, state, mark, at)
         self._save()
+
+    def accrue(self, now: datetime) -> tuple[CarryCharge, ...]:
+        """Book carry, roll or expire futures and liquidate below maintenance (see module doc)."""
+
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("accrue time must be timezone-aware")
+        today = now.astimezone(UTC).date()
+        charges: list[CarryCharge] = []
+        for key in tuple(self._positions):
+            charges.extend(self._daily_carry(key, today, now))
+        for key in tuple(self._positions):
+            roll = self._expire_or_roll(key, today, now)
+            if roll is not None:
+                charges.append(roll)
+        charges.extend(self._liquidate_below_maintenance(now))
+        self._charges.extend(charges)
+        self._save()
+        return tuple(charges)
+
+    def carry_charges(self) -> tuple[CarryCharge, ...]:
+        """Every charge ``accrue`` has booked, oldest first."""
+
+        return tuple(self._charges)
 
     def positions(self) -> tuple[BrokerPosition, ...]:
         return tuple(
@@ -331,7 +398,8 @@ class SimDerivativesBroker:
         spec = self._contracts[request.instrument_id.symbol]
         fee = quantity * price * spec.multiplier * self._fee_rate
         self._cash -= fee
-        self._book(request.instrument_id, delta, price, spec.multiplier)
+        opened_on = self._marks[request.instrument_id.key].at.astimezone(UTC).date()
+        self._book(request.instrument_id, delta, price, spec.multiplier, opened_on)
         total = state.filled_quantity + quantity
         average = (
             price
@@ -363,9 +431,17 @@ class SimDerivativesBroker:
         return filled
 
     def _book(
-        self, instrument_id: InstrumentId, delta: Decimal, price: Decimal, multiplier: Decimal
+        self,
+        instrument_id: InstrumentId,
+        delta: Decimal,
+        price: Decimal,
+        multiplier: Decimal,
+        on: date,
     ) -> None:
-        """Apply a signed fill to the position; realised P&L goes to cash."""
+        """Apply a signed fill to the position; realised P&L goes to cash.
+
+        A new or flipped position starts accruing carry from ``on`` (a UTC day).
+        """
 
         key = instrument_id.key
         old = self._positions.get(key, _Position(instrument_id, _ZERO, _ZERO))
@@ -373,6 +449,8 @@ class SimDerivativesBroker:
         if old.quantity == 0 or (old.quantity > 0) == (delta > 0):
             gross = abs(old.quantity) + abs(delta)
             average = (abs(old.quantity) * old.average_price + abs(delta) * price) / gross
+            if old.quantity == 0:
+                self._accrued[key] = on
         else:
             closed = min(abs(old.quantity), abs(delta))
             direction = Decimal("1") if old.quantity > 0 else Decimal("-1")
@@ -381,17 +459,137 @@ class SimDerivativesBroker:
             self._cash += realized
             flipped = new_quantity != 0 and (new_quantity > 0) != (old.quantity > 0)
             average = price if flipped else old.average_price
+            if flipped:
+                self._accrued[key] = on
         if new_quantity == 0:
             self._positions.pop(key, None)
+            self._accrued.pop(key, None)
         else:
             self._positions[key] = _Position(instrument_id, new_quantity, average)
+
+    # ---- carry, expiry and liquidation ----------------------------------------------
+    def _charge(self, symbol: str, kind: CarryKind, amount: Decimal, at: datetime) -> CarryCharge:
+        """Quantise ``amount``, move it into cash and return the charge."""
+
+        quantised = amount.quantize(_CHARGE_QUANTUM, rounding=ROUND_HALF_EVEN)
+        self._cash += quantised
+        return CarryCharge(symbol, kind, quantised, at)
+
+    def _daily_carry(self, key: str, today: date, now: datetime) -> list[CarryCharge]:
+        position = self._positions[key]
+        last = self._accrued.get(key)
+        if last is None:  # no accrual date on record (a version-1 book): start counting today
+            self._accrued[key] = today
+            return []
+        days = Decimal((today - last).days)
+        if days <= 0:
+            return []
+        self._accrued[key] = today
+        symbol = position.instrument_id.symbol
+        spec = self._contracts[symbol]
+        signed = position.quantity * self._mark_of(key, position) * spec.multiplier
+        notional = abs(signed)
+        charges = []
+        if spec.funding_rate_daily != 0:
+            amount = -signed * spec.funding_rate_daily * days
+            charges.append(self._charge(symbol, "funding", amount, now))
+        if spec.financing_rate_annual != 0:
+            amount = -notional * spec.financing_rate_annual * days / _DAYS_PER_YEAR
+            charges.append(self._charge(symbol, "financing", amount, now))
+        if spec.borrow_rate_annual != 0 and position.quantity < 0:
+            amount = -notional * spec.borrow_rate_annual * days / _DAYS_PER_YEAR
+            charges.append(self._charge(symbol, "borrow", amount, now))
+        return charges
+
+    def _expire_or_roll(self, key: str, today: date, now: datetime) -> CarryCharge | None:
+        position = self._positions[key]
+        symbol = position.instrument_id.symbol
+        spec = self._contracts[symbol]
+        if spec.expiry is None:
+            return None
+        contract = f"{symbol}@{spec.expiry.isoformat()}"
+        if contract in self._rolled:
+            return None
+        mark = self._mark_of(key, position)
+        if today >= spec.expiry:
+            self._system_fill(position.instrument_id, -position.quantity, mark, "EXPIRY", now)
+            _log.warning("%s expired unrolled on %s: closed at last mark %s", symbol, today, mark)
+            return None
+        roll_days = spec.roll_days_before_expiry
+        if roll_days is None or today < spec.expiry - timedelta(days=roll_days):
+            return None
+        cost = 2 * abs(position.quantity) * mark * spec.multiplier * self._fee_rate
+        self._system_fill(position.instrument_id, -position.quantity, mark, "ROLL", now)
+        self._system_fill(position.instrument_id, position.quantity, mark, "ROLL", now)
+        self._rolled.add(contract)
+        return self._charge(symbol, "roll", -cost, now)
+
+    def _liquidate_below_maintenance(self, now: datetime) -> list[CarryCharge]:
+        maintenance = sum(
+            (
+                abs(p.quantity)
+                * self._mark_of(key, p)
+                * self._multiplier(p)
+                * self._contracts[p.instrument_id.symbol].maintenance_margin
+                for key, p in self._positions.items()
+            ),
+            _ZERO,
+        )
+        equity = self._equity()
+        if not self._positions or equity >= maintenance:
+            return []
+        _log.warning(
+            "margin call: equity %s below maintenance %s; liquidating every position",
+            equity,
+            maintenance,
+        )
+        slip = self._slippage_bps / Decimal("10000")
+        charges = []
+        for key in tuple(self._positions):
+            position = self._positions[key]
+            adverse = Decimal("1") - slip if position.quantity > 0 else Decimal("1") + slip
+            price = self._mark_of(key, position) * adverse
+            fee = abs(position.quantity) * price * self._multiplier(position) * self._fee_rate
+            symbol = position.instrument_id.symbol
+            self._system_fill(position.instrument_id, -position.quantity, price, "LIQ", now)
+            charges.append(self._charge(symbol, "liquidation", -fee, now))
+        if self._cash < 0:
+            _log.error("liquidation left a deficit: cash %s", self._cash)
+        return charges
+
+    def _system_fill(
+        self,
+        instrument_id: InstrumentId,
+        delta: Decimal,
+        price: Decimal,
+        prefix: str,
+        at: datetime,
+    ) -> None:
+        """Book a broker-initiated fill (roll, expiry, liquidation); its fee is in the charge."""
+
+        spec = self._contracts[instrument_id.symbol]
+        self._book(instrument_id, delta, price, spec.multiplier, at.astimezone(UTC).date())
+        tag = f"{prefix}-{instrument_id.symbol}-{uuid4().hex[:12]}"
+        self._fills.append(
+            ExecutionFill(
+                fill_id=uuid4(),
+                client_order_id=tag,
+                venue_order_id=tag,
+                instrument_id=instrument_id,
+                side=OrderSide.BUY if delta > 0 else OrderSide.SELL,
+                quantity=abs(delta),
+                price=price,
+                fee=_ZERO,
+                timestamp=at,
+            )
+        )
 
     # ---- persistence ----------------------------------------------------------------
     def _save(self) -> None:
         if self._store is None:
             return
         book = {
-            "version": 1,
+            "version": _BOOK_VERSION,
             "cash": str(self._cash),
             "realized": str(self._realized),
             "marks": {
@@ -418,14 +616,18 @@ class SimDerivativesBroker:
                 for cid, state in self._orders.items()
             ],
             "fills": [_fill_to_json(fill) for fill in self._fills],
+            "accrued": {key: day.isoformat() for key, day in self._accrued.items()},
+            "rolled": sorted(self._rolled),
+            "charges": [_charge_to_json(charge) for charge in self._charges],
         }
         self._store.set_value(BOOK_KEY, json.dumps(book))
 
     def _load(self, raw: str) -> None:
         try:
             book = json.loads(raw)
-            if book.get("version") != 1:
-                raise ValueError(f"unsupported book version {book.get('version')!r}")
+            version = book.get("version")
+            if version not in (1, _BOOK_VERSION):  # version 1 predates carry state
+                raise ValueError(f"unsupported book version {version!r}")
             self._cash = Decimal(book["cash"])
             self._realized = Decimal(book["realized"])
             self._marks = {
@@ -451,6 +653,12 @@ class SimDerivativesBroker:
                     row["state"]
                 )
             self._fills = [_fill_from_json(row) for row in book["fills"]]
+            if version == _BOOK_VERSION:
+                self._accrued = {
+                    key: date.fromisoformat(day) for key, day in book["accrued"].items()
+                }
+                self._rolled = {str(contract) for contract in book["rolled"]}
+                self._charges = [_charge_from_json(row) for row in book["charges"]]
         except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
             raise ValueError(f"simulated broker book is unreadable: {exc!r}") from exc
 
@@ -469,6 +677,24 @@ def stored_book(store: KeyValueStore) -> tuple[list[str], int]:
     )
     working = sum(1 for row in book["orders"] if OrderStatus(row["state"]["status"]) in _OPEN)
     return held, working
+
+
+def _charge_to_json(charge: CarryCharge) -> dict[str, Any]:
+    return {
+        "symbol": charge.symbol,
+        "kind": charge.kind,
+        "amount": str(charge.amount),
+        "at": charge.at.isoformat(),
+    }
+
+
+def _charge_from_json(row: dict[str, Any]) -> CarryCharge:
+    kind = row["kind"]
+    if kind not in get_args(CarryKind):
+        raise ValueError(f"unknown carry kind {kind!r}")
+    return CarryCharge(
+        str(row["symbol"]), kind, Decimal(row["amount"]), datetime.fromisoformat(row["at"])
+    )
 
 
 def _fill_to_json(fill: ExecutionFill) -> dict[str, Any]:
