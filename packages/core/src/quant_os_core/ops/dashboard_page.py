@@ -222,7 +222,7 @@ footer{color:var(--soft);font-size:13px;border-top:1px solid var(--line);padding
 <li data-ih="g7_html"><b>Run one step:</b> <code>.venv\\Scripts\\python -m quant_os_core.ops.run_paper --config paper_core.json --once</code>. Schedule it daily after the US close with Task Scheduler.</li>
 <li data-ih="g8_html"><b>Open this dashboard:</b> set <code>$env:QUANT_OS_DASHBOARD_TOKEN</code> to a long random string, then run <code>.venv\\Scripts\\python -m quant_os_core.ops.dashboard --state state\\core.db --data data\\ohlc</code>.</li>
 </ol>
-<div class="note" data-i="note_guide">Paper only. Live trading stays locked behind the two-key interlock. Futures, margin and short selling stay blocked.</div>
+<div class="note" data-i="note_guide">Paper only. Live trading stays locked behind the two-key interlock. Futures, margin and short selling stay blocked except in the unrestricted paper mode.</div>
 </section>
 <footer data-i="disclaimer">Educational paper-trading tool, not financial or religious advice. Ask a qualified scholar about zakat and purification for your own case.</footer>
 </main></div>
@@ -233,7 +233,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const N=v=>`<bdi class="n">${esc(v)}</bdi>`;
 const pct=x=>x==null?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null?"\\u2013":Number(x).toFixed(2);
 const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
-const EN={kpi_mode:"Mode",mode_halal:"Halal",mode_conventional:"Conventional (not halal)",kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
+const EN={kpi_mode:"Mode",mode_halal:"Halal",mode_conventional:"Conventional (not halal)",mode_unrestricted:"Unrestricted (not halal, paper only)",kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
 let I={lang:"en",dir:"ltr",speech:"en-US",strings:{}};const t=(k,v)=>{let s=I.strings[k]??EN[k]??k;for(const n in v||{})s=s.split("{"+n+"}").join(v[n]);return s};
 const GATES=["plan","edge","sizing","cost_guard","shariah","protections","governor","council","risk"];
 const charts={};let last=null,FX=null,cur=store.get("qos.cur")||"PKR";
@@ -250,7 +250,7 @@ function state(s){last=s;
  $("mode").textContent=s.kill_switch?t("mode_kill"):t("mode_paper");
  const m=s.metrics||{};const eq=s.equity.length?s.equity[s.equity.length-1][1]:null;
  const tone=x=>x==null?"":x>=0?"pos":"neg";
- const conv=s.shariah_mode==="conventional";const k=[["kpi_mode",t(conv?"mode_conventional":"mode_halal"),conv?"neg":"pos"],["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),tone(m.total_return)],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_cautious_mean",pct(s.cautious_mean_trade),tone(s.cautious_mean_trade),"tip_cautious"],["kpi_fees_paid",s.fees_paid==null?"\\u2013":money(Number(s.fees_paid)),""],["kpi_open_positions",String(s.positions.length),""]];
+ const conv=s.shariah_mode!=="halal";const mk=s.shariah_mode==="unrestricted"?"mode_unrestricted":conv?"mode_conventional":"mode_halal";const k=[["kpi_mode",t(mk),conv?"neg":"pos"],["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),tone(m.total_return)],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_cautious_mean",pct(s.cautious_mean_trade),tone(s.cautious_mean_trade),"tip_cautious"],["kpi_fees_paid",s.fees_paid==null?"\\u2013":money(Number(s.fees_paid)),""],["kpi_open_positions",String(s.positions.length),""]];
  $("kpis").innerHTML=k.map(([l,v,c,tip])=>`<div class="kpi"${tip?` title="${esc(t(tip))}"`:""}><b class="${c}">${N(v)}</b><span>${esc(t(l))}</span>${tip?`<small class="tip">${esc(t(tip))}</small>`:""}</div>`).join("");
  const b=s.blocked_by||{};$("ladder").innerHTML=GATES.filter(g=>g in b||["shariah","risk","protections"].includes(g)).map(g=>`<div class="rung ${b[g]?"hit":""}"><strong>${N(b[g]||0)}</strong><small>${esc(t("gate_"+g))}</small></div>`).join("");
  if(LC&&s.equity.length>1){charts.eq=charts.eq||mk("eq");charts.dd=charts.dd||mk("dd");
@@ -445,7 +445,7 @@ function tradeTable(rows){if(!rows.length)return `<p class="empty">${esc(t("empt
   return `<tr><td>${N(ts(x.exit_time))}</td><td>${N(x.symbol)}</td><td>${N(x.quantity)}</td><td>${N(num(x.entry_price))}</td><td>${N(num(x.exit_price))}</td><td>${esc(xr(x.exit_reason))}</td><td class="${sign(x.profit_ratio)}">${N(pct(Number(x.profit_ratio)))}</td><td class="${isNaN(pl)?"":sign(pl)}">${N(isNaN(pl)?"\u2013":money(pl))}</td></tr>`}))}
 let bruns=[],bsel=null,bdata=null;
 const runLabel=r=>`${ts(r.run_at)} \u00b7 ${r.strategy} \u00b7 $${r.cash} \u00b7 ${r.total_return}`;
-function drawRuns(){$("bruns").innerHTML=bruns.length?tbl(["th_run","th_strategy","kpi_mode","th_cash","th_period","kpi_total_return","kpi_cagr","kpi_worst_drop","kpi_trades","kpi_win_rate"],bruns.slice(0,150).map(r=>`<tr${r.id===bsel?' aria-current="true"':""}><td><button class="link" data-run="${esc(r.id)}">${N(ts(r.run_at))}</button></td><td>${N(r.strategy)}</td><td>${esc(t(r.shariah_mode==="conventional"?"mode_conventional":"mode_halal"))}</td><td>${N(money(Number(r.cash)))}</td><td>${N(r.start+" \u2192 "+r.end)}</td><td class="${toneP(r.total_return)}">${N(r.total_return)}</td><td class="${toneP(r.cagr)}">${N(r.cagr)}</td><td class="neg">${N(r.max_drawdown)}</td><td>${N(r.closed_trades)}</td><td>${N(r.win_rate)}</td></tr>`)):`<p class="empty">${esc(t("empty_runs"))}</p>`;
+function drawRuns(){$("bruns").innerHTML=bruns.length?tbl(["th_run","th_strategy","kpi_mode","th_cash","th_period","kpi_total_return","kpi_cagr","kpi_worst_drop","kpi_trades","kpi_win_rate"],bruns.slice(0,150).map(r=>`<tr${r.id===bsel?' aria-current="true"':""}><td><button class="link" data-run="${esc(r.id)}">${N(ts(r.run_at))}</button></td><td>${N(r.strategy)}</td><td>${esc(t(r.shariah_mode==="unrestricted"?"mode_unrestricted":r.shariah_mode==="conventional"?"mode_conventional":"mode_halal"))}</td><td>${N(money(Number(r.cash)))}</td><td>${N(r.start+" \u2192 "+r.end)}</td><td class="${toneP(r.total_return)}">${N(r.total_return)}</td><td class="${toneP(r.cagr)}">${N(r.cagr)}</td><td class="neg">${N(r.max_drawdown)}</td><td>${N(r.closed_trades)}</td><td>${N(r.win_rate)}</td></tr>`)):`<p class="empty">${esc(t("empty_runs"))}</p>`;
  document.querySelectorAll("#bruns [data-run]").forEach(b=>b.onclick=()=>{$("bfollow").checked=false;$("bsel").value=b.dataset.run;loadRun(b.dataset.run)})}
 function fitB(){const go=()=>["beq","bdd","bmon"].forEach(id=>{if(made[id])made[id].c.timeScale().fitContent()});go();requestAnimationFrame(go);setTimeout(go,250)}
 function drop(id){if(made[id]){made[id].ro.disconnect();made[id].c.remove();delete made[id]}}

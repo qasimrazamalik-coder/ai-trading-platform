@@ -237,3 +237,117 @@ def test_crypto_cap_and_weighting_are_checked_at_startup() -> None:
     assert _weighting("momentum") == "momentum"
     with pytest.raises(ValueError):
         _weighting("leverage")
+
+
+# ---- unrestricted simulation mode (owner decision 2026-12-01) ------------------------------
+
+
+def test_unrestricted_mode_allows_derivatives_margin_shorts_leverage_and_forex() -> None:
+    gate = ShariahGate(_profile({"shariah_mode": "unrestricted"}))
+    assert not gate.profile.halal and gate.profile.simulation_unrestricted
+    for asset, kind in (
+        (AssetClass.EQUITY, InstrumentType.OPTION),
+        (AssetClass.CRYPTO, InstrumentType.PERPETUAL),
+        (AssetClass.FUTURE, InstrumentType.FUTURE),
+        (AssetClass.FOREX, InstrumentType.SPOT),
+    ):
+        assert _buy(gate, _instrument("ESZ6", asset, kind)).allowed
+    stock = _instrument("BANK", AssetClass.EQUITY)
+    margin = ShariahOrderContext(
+        owned_quantity=Decimal("0"), free_cash=Decimal("100"), margin_enabled=True
+    )
+    for is_sell, notional in ((True, "1"), (False, "5000")):  # short, then above free cash
+        decision = gate.check_order(
+            stock,
+            is_sell=is_sell,
+            quantity=Decimal("1"),
+            notional=Decimal(notional),
+            context=margin,
+        )
+        assert decision.allowed and decision.rule_id == "UNR"
+
+
+def test_unrestricted_mode_still_needs_a_licensed_venue() -> None:
+    gate = ShariahGate(ShariahProfile.unrestricted())
+    offshore = ShariahOrderContext(
+        owned_quantity=Decimal("0"), free_cash=Decimal("1000"), venue_licensed=False
+    )
+    decision = gate.check_order(
+        _instrument("SPY", AssetClass.ETF),
+        is_sell=False,
+        quantity=Decimal("1"),
+        notional=Decimal("1"),
+        context=offshore,
+    )
+    assert decision.rule_id == "R14"
+
+
+def test_an_unrestricted_profile_can_never_be_halal() -> None:
+    with pytest.raises(ValueError):
+        ShariahProfile(simulation_unrestricted=True)
+
+
+def test_halal_and_conventional_modes_are_unchanged_by_unrestricted_mode() -> None:
+    option = _instrument("SPY", AssetClass.EQUITY, InstrumentType.OPTION)
+    for mode in ("halal", "conventional"):
+        assert not _buy(ShariahGate(_profile({"shariah_mode": mode})), option).allowed
+
+
+def test_unrestricted_leverage_defaults_to_2x_and_is_capped_at_4x() -> None:
+    from quant_os_core.ops.run_paper import _risk_limits
+
+    limits = _risk_limits({"shariah_mode": "unrestricted"})
+    assert limits.allow_short and limits.max_gross_leverage == Decimal("2.0")
+    assert (
+        _risk_limits({"shariah_mode": "unrestricted", "max_leverage": "4"}).max_gross_leverage == 4
+    )
+    with pytest.raises(ValueError):
+        _risk_limits({"shariah_mode": "unrestricted", "max_leverage": "5"})
+    tight = _risk_limits(
+        {"shariah_mode": "unrestricted", "risk_overrides": {"max_daily_loss_fraction": "0.01"}}
+    )
+    assert tight.max_daily_loss_fraction == Decimal("0.01")
+    assert not _risk_limits({}).allow_short  # halal stays long-only, 1x
+
+
+def test_unrestricted_mode_is_refused_when_live_trading_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quant_os_core import settings as settings_mod
+
+    class Live:
+        live_trading_enabled = True
+
+    monkeypatch.setattr(settings_mod, "get_settings", lambda: Live())
+    with pytest.raises(ValueError, match="paper and backtest only"):
+        _profile({"shariah_mode": "unrestricted"})
+
+
+def test_unrestricted_mode_has_its_own_state_file_and_blocks_switches(tmp_path: Path) -> None:
+    config = {"state": str(tmp_path / "trading.db")}
+    assert state_path({**config, "shariah_mode": "unrestricted"}) == (
+        tmp_path / "trading.unrestricted.db"
+    )
+    _hold(tmp_path / "trading.conventional.db")
+    with pytest.raises(SystemExit, match="conventional mode still holds"):
+        check_mode_switch({**config, "shariah_mode": "unrestricted"})
+
+
+def test_the_setting_offers_unrestricted(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "paper.settings.json")
+    store.save({"shariah_mode": "unrestricted"})
+    config = apply_settings({"state": str(tmp_path / "trading.db")}, store.path)
+    assert shariah_mode(config) == "unrestricted"
+
+
+def test_the_unrestricted_profile_itself_refuses_live_trading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quant_os_core import settings as settings_mod
+
+    class Live:
+        live_trading_enabled = True
+
+    monkeypatch.setattr(settings_mod, "get_settings", lambda: Live())
+    with pytest.raises(ValueError, match="paper and backtest only"):
+        ShariahProfile.unrestricted()  # any caller, not only the paper runner

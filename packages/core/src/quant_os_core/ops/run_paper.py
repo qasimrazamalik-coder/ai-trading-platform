@@ -38,7 +38,13 @@ from quant_os_core.ops.core_loop import CoreRebalancer
 from quant_os_core.ops.ledger import Ledger
 from quant_os_core.ops.paper_loop import PaperTrader, UniverseItem
 from quant_os_core.ops.resilience import CircuitBreaker, retry
-from quant_os_core.ops.signals import CoreTrendSignal, DonchianBreakout, ForecastBreakout
+from quant_os_core.ops.signals import (
+    CoreTrendSignal,
+    DonchianBreakout,
+    EnsembleVoteSignal,
+    ForecastBreakout,
+    VolTargetTrendSignal,
+)
 from quant_os_core.ops.state import StateStore
 from quant_os_core.ops.watchdogs import default_watchdogs
 from quant_os_core.risk_engine import RiskEngine, RiskLimits, default_protections
@@ -48,6 +54,7 @@ from quant_os_core.shariah import (
     ShariahGate,
     ShariahProfile,
     halal_risk_limits,
+    unrestricted_risk_limits,
 )
 from quant_os_core.strategies.diversified_core import CoreMode
 
@@ -100,7 +107,22 @@ def _signal(config: dict[str, Any], policy: PlanPolicy | None = None) -> Any:
 
     if config.get("strategy") == "core":  # trade-plan mode of the diversified core
         return CoreTrendSignal()
-    breakout = ForecastBreakout() if config.get("signal") == "forecast" else DonchianBreakout()
+    signals: dict[str, Any] = {
+        "donchian": DonchianBreakout,
+        "breakout": DonchianBreakout,
+        "forecast": ForecastBreakout,
+        "ensemble": EnsembleVoteSignal,  # matrix challenger, conventional ETFs
+        "vol_target": VolTargetTrendSignal,  # matrix challenger, halal ETFs
+    }
+    choice = str(config.get("signal", "donchian"))
+    if choice not in signals:
+        raise ValueError(f"unknown signal {choice!r}; choose from {sorted(signals)}")
+    breakout = signals[choice]()
+    needed = {"ensemble": 300, "vol_target": 400}.get(choice, 0)  # calendar days of bars
+    if needed and int(config.get("lookback_days", 150)) < needed:
+        raise ValueError(
+            f"signal {choice!r} needs lookback_days >= {needed} (it reads 202-272 bars)"
+        )
     primary: Any = breakout
     names = config.get("agents")
     if names:  # strategy agents; every plan still goes through the entry pipeline
@@ -136,7 +158,7 @@ def _signal(config: dict[str, Any], policy: PlanPolicy | None = None) -> Any:
     return NeuralConfidenceSignal(primary, model, min_probability=floor)
 
 
-MODES = ("halal", "conventional")
+MODES = ("halal", "conventional", "unrestricted")
 
 
 def shariah_mode(config: dict[str, Any]) -> str:
@@ -151,8 +173,9 @@ def state_path(config: dict[str, Any], mode: str | None = None) -> Path:
     so zakat, purification and the halal track record stay clean."""
 
     base = Path(config.get("state", "state/trading.db"))
-    if (mode or shariah_mode(config)) == "conventional":
-        return base.with_name(f"{base.stem}.conventional{base.suffix}")
+    mode = mode or shariah_mode(config)
+    if mode != "halal":  # each non-halal mode keeps its own file
+        return base.with_name(f"{base.stem}.{mode}{base.suffix}")
     return base
 
 
@@ -209,20 +232,21 @@ def check_mode_switch(config: dict[str, Any]) -> None:
     """
 
     mode = shariah_mode(config)
-    other = state_path(config, "halal" if mode == "conventional" else "conventional")
-    if not other.exists():
-        return
-    previous = StateStore(other)
-    held = [s.position.plan.symbol for s in previous.open_positions()]
-    waiting = [p["symbol"] for p in previous.pending()]
-    if previous.get_value("core:pending") not in ("", "{}", "[]"):
-        waiting.append("core rebalance")
-    if held or waiting:
-        raise SystemExit(
-            f"cannot start in {mode} mode: the other mode still holds {held or 'nothing'} "
-            f"and has open orders for {waiting or 'nothing'} ({other}). Close them in that "
-            "mode first, or switch shariah_mode back."
-        )
+    for other_mode in MODES:
+        other = state_path(config, other_mode)
+        if other_mode == mode or not other.exists():
+            continue
+        previous = StateStore(other)
+        held = [s.position.plan.symbol for s in previous.open_positions()]
+        waiting = [p["symbol"] for p in previous.pending()]
+        if previous.get_value("core:pending") not in ("", "{}", "[]"):
+            waiting.append("core rebalance")
+        if held or waiting:
+            raise SystemExit(
+                f"cannot start in {mode} mode: the {other_mode} mode still holds "
+                f"{held or 'nothing'} and has open orders for {waiting or 'nothing'} "
+                f"({other}). Close them in that mode first, or switch shariah_mode back."
+            )
 
 
 def _profile(config: dict[str, Any]) -> ShariahProfile:
@@ -234,6 +258,8 @@ def _profile(config: dict[str, Any]) -> ShariahProfile:
 
     if shariah_mode(config) == "conventional":
         return ShariahProfile.conventional()
+    if shariah_mode(config) == "unrestricted":
+        return ShariahProfile.unrestricted()  # refuses itself when live trading is on
 
     approved: set[str] = set()
     for entry in config.get("owner_approved_funds") or []:
@@ -247,10 +273,30 @@ def _profile(config: dict[str, Any]) -> ShariahProfile:
 
 
 def _risk_limits(config: dict[str, Any]) -> RiskLimits:
-    """Halal risk limits, tightened (never loosened) by the owner's settings."""
+    """Mode risk limits, tightened (never loosened) by the owner's settings.
 
-    base = halal_risk_limits()
+    Unrestricted mode takes ``max_leverage`` (default 2.0, at most 4.0) and allows shorts.
+    """
+
+    unrestricted = shariah_mode(config) == "unrestricted"
+    base = (
+        unrestricted_risk_limits(Decimal(str(config.get("max_leverage", "2.0"))))
+        if unrestricted
+        else halal_risk_limits()
+    )
     tighter = config.get("risk_overrides") or {}
+    if unrestricted:
+        return replace(
+            base,
+            max_daily_loss_fraction=min(
+                base.max_daily_loss_fraction,
+                Decimal(str(tighter.get("max_daily_loss_fraction", base.max_daily_loss_fraction))),
+            ),
+            max_drawdown_fraction=min(
+                base.max_drawdown_fraction,
+                Decimal(str(tighter.get("max_drawdown_fraction", base.max_drawdown_fraction))),
+            ),
+        )
     return halal_risk_limits(
         max_daily_loss_fraction=min(
             base.max_daily_loss_fraction,
@@ -268,6 +314,9 @@ def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
 
     ``SettingsStore`` already rejects locked keys and anything outside its tighten-only
     ranges; ``build_trader`` applies the risk numbers with ``min`` as a second guard.
+    The one loosening choice is ``shariah_mode: "unrestricted"`` (owner decision, GUARDRAILS):
+    it allows shorts and leverage up to ``max_leverage``, which is read from the config file
+    only, never from the settings panel.
     """
 
     if not path.exists():
@@ -606,6 +655,13 @@ def main(argv: list[str] | None = None) -> int:
             raise
         print(exc.code, file=sys.stderr)
         return EXIT_REFUSED
+    if shariah_mode(config) == "unrestricted":
+        trader.alerts.send(
+            "warning",
+            "unrestricted mode",
+            "started in unrestricted mode: NOT halal; margin, leverage, shorting and "
+            f"derivatives are allowed for paper trading only (state file {state_path(config)})",
+        )
     if shariah_mode(config) == "conventional":
         trader.alerts.send(
             "warning",

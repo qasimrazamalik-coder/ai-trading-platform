@@ -48,7 +48,7 @@ from quant_os_core.agents.exits import Bar
 from quant_os_core.execution.broker import PaperBroker
 
 WARMUP = 200  # bars before the first step: indicators need history
-LOOKBACK = 260  # bars handed to the bot each step (about the live 320 calendar days)
+LOOKBACK = 300  # bars handed to the bot each step; vol_target needs 272
 HISTORY_FIELDS = (
     "run_at",
     "config",

@@ -241,9 +241,10 @@ SETTINGS: tuple[Setting, ...] = (
         "signals",
         "choice",
         "donchian",
-        "Entry signal for the trade-plan loop: Donchian breakout or the volatility-forecast "
-        "breakout.",
-        choices=("donchian", "forecast"),
+        "Entry signal for the trade-plan loop: Donchian breakout, the volatility-forecast "
+        "breakout, the ensemble trend vote (strategy-matrix pick for conventional ETFs) or "
+        "the volatility-filtered trend (strategy-matrix pick for halal ETFs).",
+        choices=("donchian", "forecast", "ensemble", "vol_target"),
     ),
     Setting(
         "min_confidence",
@@ -348,9 +349,11 @@ SETTINGS: tuple[Setting, ...] = (
         "halal",
         "halal: every buy passes the Shariah gate's sector, AAOIFI ratio and token screens. "
         "conventional: those screens are skipped and trades are NOT halal; futures, options, "
-        "margin and short selling stay blocked. Applies at the next start; refused while the "
-        "other mode holds positions. Each mode keeps its own state file.",
-        choices=("halal", "conventional"),
+        "margin and short selling stay blocked. unrestricted: NOT halal, paper and backtest "
+        "only; margin, leverage (max_leverage, default 2, at most 4), short selling, futures, "
+        "options and forex are allowed. Applies at the next start; refused while another "
+        "mode holds positions. Each mode keeps its own state file.",
+        choices=("halal", "conventional", "unrestricted"),
     ),
     Setting(
         "screening_max_age_days",
@@ -368,7 +371,8 @@ SETTINGS: tuple[Setting, ...] = (
         "number",
         _LIMITS.max_gross_leverage,
         "Gross and net leverage.",
-        "GUARDRAILS rule 8: leverage is fixed at 1.0",
+        "GUARDRAILS rule 8: fixed at 1.0 in halal and conventional modes; unrestricted mode "
+        "uses max_leverage from the config file (default 2.0, at most 4.0)",
         unit="x",
     ),
     _locked(
@@ -376,14 +380,16 @@ SETTINGS: tuple[Setting, ...] = (
         "bool",
         _LIMITS.allow_short,
         "Short selling.",
-        "GUARDRAILS rule 3: short selling is not permissible",
+        "GUARDRAILS rule 3: blocked in halal and conventional modes; allowed in unrestricted "
+        "mode (paper and backtest only)",
     ),
     _locked(
         "allow_margin",
         "bool",
         False,
         "Margin accounts and borrowing.",
-        "GUARDRAILS rule 2: margin involves interest (riba)",
+        "GUARDRAILS rule 2: blocked in halal and conventional modes (riba); allowed in "
+        "unrestricted mode (paper and backtest only)",
     ),
     _locked(
         "blocked_instruments",

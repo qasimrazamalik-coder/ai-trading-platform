@@ -11,6 +11,7 @@ from quant_os_core.shariah.rules import (
     ShariahProfile,
     halal_risk_limits,
     purification_amount,
+    unrestricted_risk_limits,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "ShariahProfile",
     "halal_risk_limits",
     "purification_amount",
+    "unrestricted_risk_limits",
 ]

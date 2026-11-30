@@ -4,6 +4,31 @@
 
 ### Added
 
+- Unrestricted simulation mode (`shariah_mode: "unrestricted"`, owner decision 2026-12-01).
+  **Reason:** the owner asked for backtesting, paper trading and strategy testing across every
+  kind of trading (margin, leverage, short selling, futures, options, forex) to compare against
+  the halal book. The mode is NOT halal and needs no scholar sign-off because it claims no
+  halal status; halal and conventional modes are unchanged. Only R14 (licensed venue) stays in
+  the gate; the risk engine allows shorts and gross/net leverage up to `max_leverage` (default
+  2.0, hard cap 4.0); position, daily-loss, drawdown, stop and kill-switch rules stay. The
+  paper loop refuses the mode when live trading is enabled, it keeps its own state file
+  (`trading.unrestricted.db`), and starts send a warning alert. Tests:
+  `tests/ops/test_shariah_mode.py`.
+- `research/backtests/fetch_intraday.py` and `research/backtests/strategy_matrix.py`: ten
+  strategies x five timeframes x seven account sizes, halal, conventional and crypto baskets,
+  with holdout, deflated Sharpe and PBO gates.
+- Strategy-matrix challengers as paper signals: `signal: "ensemble"` (four-way trend vote,
+  passed the gate on conventional daily ETFs) and `signal: "vol_target"` (trend with a calm-
+  volatility filter, best halal daily pick). Configs: `examples/paper_challenger_halal.json`
+  (six halal funds) and `examples/paper_challenger_conventional.json`, each for its own Alpaca
+  paper account. Tests: `tests/ops/test_matrix_signals.py`.
+- Changed: an unknown `signal` value now refuses to start (it used to fall back to Donchian
+  silently), and `ensemble` / `vol_target` refuse a `lookback_days` too short for their
+  202-272 bars. `ops.bot_backtest` hands the bot 300 bars per step (was 260).
+- `research/backtests/cross_asset.py` (dual momentum, Faber 10-month SMA, protective breadth,
+  turn of the month, 12-month time-series momentum, volatility targeting, weekly momentum) and
+  `research/backtests/matrix_unrestricted.py` (long/short, 2x leverage, margin and borrow
+  costs, Black-Scholes option overlays) for the unrestricted mode.
 - Shariah gate (AAOIFI SS21 screen, purification, no derivatives/margin/shorting), Freqtrade-style
   protections, pre-registered trade plans, analyst council and entry pipeline.
 - Exit manager, trade simulator, Alpaca/EDGAR/KMI adapters, Ollama analysts, meta-labelling and

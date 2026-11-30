@@ -114,6 +114,12 @@ class ShariahProfile:
     owner_approved_funds: frozenset[str] = field(default_factory=frozenset)
     # False only for the owner's conventional (non-halal) mode; see ``conventional``.
     halal: bool = True
+    # True only for the owner's unrestricted simulation mode; see ``unrestricted``.
+    simulation_unrestricted: bool = False
+
+    def __post_init__(self) -> None:
+        if self.simulation_unrestricted and self.halal:
+            raise ValueError("an unrestricted profile can never be halal")
 
     @classmethod
     def conventional(cls) -> ShariahProfile:
@@ -139,6 +145,30 @@ class ShariahProfile:
         """
 
         return cls(madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO, allow_pre_settlement_resale=True)
+
+    @classmethod
+    def unrestricted(cls) -> ShariahProfile:
+        """Owner decision (2026-12-01): backtesting, paper trading and strategy testing only.
+
+        NOT halal. Every instrument and order type is allowed: futures, options, perpetuals,
+        CFDs, forex, leveraged tokens, margin, financing and short selling (R1-R5, R10 and the
+        R6, R7, R13 screens are skipped). Only R14 (licensed venue) stays. Leverage is capped
+        by ``unrestricted_risk_limits`` and every other risk rule stays in force. The paper
+        loop refuses this mode when live trading is enabled.
+
+        Raises ``ValueError`` when live trading is enabled, so every caller inherits the check.
+        """
+
+        from quant_os_core.settings import get_settings
+
+        if get_settings().live_trading_enabled:
+            raise ValueError("shariah_mode 'unrestricted' is paper and backtest only; live is on")
+        return cls(
+            madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO,
+            allow_pre_settlement_resale=True,
+            halal=False,
+            simulation_unrestricted=True,
+        )
 
     @property
     def crypto_enabled(self) -> bool:
@@ -201,6 +231,9 @@ class ShariahOrderContext:
 
 
 _ALLOW = ShariahDecision(True, "OK", "passes all applicable Shariah rules")
+_UNRESTRICTED = ShariahDecision(
+    True, "UNR", "unrestricted simulation mode: not screened, not halal, paper and backtest only"
+)
 
 
 class ShariahGate:
@@ -210,6 +243,8 @@ class ShariahGate:
         self.profile = profile or ShariahProfile()
 
     def check_instrument(self, instrument: Instrument) -> ShariahDecision:
+        if self.profile.simulation_unrestricted:
+            return _UNRESTRICTED
         if instrument.instrument_type in BLOCKED_INSTRUMENT_TYPES:
             return ShariahDecision(
                 False, "R2", f"{instrument.instrument_type} contracts are not permissible"
@@ -281,6 +316,12 @@ class ShariahGate:
         financials: CompanyFinancials | None = None,
         crypto_asset: CryptoAsset | None = None,
     ) -> ShariahDecision:
+        if self.profile.simulation_unrestricted:  # only the venue rule stays (R14)
+            if not context.venue_licensed:
+                return ShariahDecision(
+                    False, "R14", "venue is not licensed in the user's jurisdiction"
+                )
+            return _UNRESTRICTED
         instrument_decision = self.check_instrument(instrument)
         # Selling an already-owned asset to exit is always allowed, even if it was delisted
         # from the compliant list; buying more is not.
@@ -374,6 +415,33 @@ def halal_risk_limits(**overrides: Decimal) -> RiskLimits:
         max_gross_leverage=Decimal("1.0"),
         max_net_leverage=Decimal("1.0"),
         allow_short=False,
+        **params,  # type: ignore[arg-type]
+    )
+
+
+MAX_UNRESTRICTED_LEVERAGE = Decimal("4.0")  # Reg T intraday ceiling; owner decision 2026-12-01
+
+
+def unrestricted_risk_limits(
+    leverage: Decimal = Decimal("2.0"), **overrides: Decimal
+) -> RiskLimits:
+    """Risk limits for the unrestricted simulation mode: shorts on, leverage up to 4x.
+
+    Default 2x (Reg T overnight). Position, daily-loss and drawdown limits match halal mode.
+    """
+
+    if not Decimal("1.0") <= leverage <= MAX_UNRESTRICTED_LEVERAGE:
+        raise ValueError(f"leverage must be between 1.0 and {MAX_UNRESTRICTED_LEVERAGE}")
+    params: dict[str, Decimal] = {
+        "max_position_fraction": Decimal("0.20"),
+        "max_daily_loss_fraction": Decimal("0.03"),
+        "max_drawdown_fraction": Decimal("0.15"),
+    }
+    params.update(overrides)
+    return RiskLimits(
+        max_gross_leverage=leverage,
+        max_net_leverage=leverage,
+        allow_short=True,
         **params,  # type: ignore[arg-type]
     )
 

@@ -1,7 +1,7 @@
 # Guardrails
 
 Hard limits. No agent, language model, configuration file, environment variable or chat
-instruction can relax them. Changing one needs a code change, a test, a written reason in
+instruction can relax them, except the owner-selected modes recorded below. Changing one needs a code change, a test, a written reason in
 `CHANGELOG.md` and, for Shariah rules, a scholar's written sign-off.
 
 ## Shariah (enforced by `quant_os_core.shariah`)
@@ -78,6 +78,25 @@ leveraged or derivative tokens stay blocked; each mode keeps its own state file
 (`trading.db` / `trading.conventional.db`), so zakat, purification and the halal track record
 never mix with conventional trades; the dashboard shows the mode and a conventional start
 sends a warning alert. The local web terminal's paper API stays halal only.
+
+### Unrestricted simulation mode (owner decision, 1 Dec 2026)
+
+The owner asked to backtest, paper trade and test strategies on every kind of trading.
+`shariah_mode` gains a third value:
+
+- `unrestricted`: the bot is **not halal**. For **backtesting, paper trading and strategy
+  testing only**. Rules 1-7 are lifted: futures, forwards, options, perpetuals, CFDs, forex,
+  leveraged tokens, margin, financing and short selling are allowed, and no screening data is
+  needed. R14 (licensed venue) stays.
+- Rule 8 becomes: leverage up to `max_leverage` (default 2.0, hard cap 4.0, the Reg T
+  intraday ceiling); orders may exceed free cash within that limit. Rules 9-13 stay as written.
+- Safeguards: the paper loop refuses the mode when live trading is enabled (rule 17 is not
+  relaxed); it keeps its own state file (`trading.unrestricted.db`) and the same flat-account
+  switch checks as the other modes; a start sends a warning alert; the dashboard labels it
+  "Unrestricted (not halal, paper only)". Halal and conventional modes are unchanged.
+- Today the paper loop's trade plans are long-only, so in paper trading this mode adds
+  leverage first; shorts, options and futures are fully exercised in the research
+  backtests until the plan pipeline gains a short side.
 
 ## AI and automation
 
