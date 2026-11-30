@@ -7,7 +7,8 @@ One ``step`` per bar (e.g. every 5 minutes for day trading, once a day for swing
 3. reconcile stored positions with the broker; a mismatch -> no new entries, critical alert;
 4. pending entries: fills become positions, stale orders are cancelled;
 5. exits: working sells are settled (a partial fill keeps the rest of the position); then the
-   exit manager on the latest bar; exits are market sells, tracked until the broker fills them;
+   exit manager on the latest bar; exits are market sells, tracked until the broker fills them
+   (a short plan, unrestricted mode only, enters with a sell and exits with a buy to cover);
 6. entries: signal -> research tasks for the analyst board -> pipeline -> patient limit order;
 7. equity snapshot and a once-a-day summary alert.
 
@@ -24,8 +25,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from decimal import ROUND_DOWN, Decimal
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from functools import partial
 
 from quant_os_core.agents.board import AgentBoard, AnalystRole
@@ -42,7 +43,9 @@ from quant_os_core.execution.models import (
     AccountSnapshot,
     BrokerOrderRequest,
     BrokerOrderState,
+    ExecutionFill,
 )
+from quant_os_core.execution.sim_derivatives import SimDerivativesBroker
 from quant_os_core.instruments import AssetClass, Instrument
 from quant_os_core.ops.alerts import AlertSink
 from quant_os_core.ops.ledger import Ledger, record_fill_safely
@@ -65,6 +68,9 @@ _ZERO = Decimal("0")
 _ONE = Decimal("1")
 _BPS = Decimal("10000")
 _FINAL = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
+# Fill-id prefixes of closes the simulated broker makes by itself, and how the loop books them.
+# A liquidation counts as a stop-out, so the stop-streak protections see it.
+_FORCED_CLOSES = {"LIQ": ExitReason.STOP_LOSS, "EXPIRY": ExitReason.TIME}
 
 
 def _entry_fill_key(symbol: str) -> str:
@@ -105,14 +111,18 @@ def trade_result(
     venue: VenueCost | None,
     *,
     maker_entry: bool,
+    short: bool = False,
 ) -> TradeResult:
     """Net and cautious profit of a long lot bought at ``entry`` and sold at ``exit_price``.
 
     Entries are resting limits (maker fee when ``maker_entry``); exits are market sells (taker
     fee). The cautious figure assumes neither fill got any help: both cross the spread, slip,
-    and pay the taker fee. Without a venue cost the fees and the cut are zero.
+    and pay the taker fee. Without a venue cost the fees and the cut are zero. ``short`` is a
+    lot sold at ``entry`` and bought back at ``exit_price``; see ``_short_trade_result``.
     """
 
+    if short:
+        return _short_trade_result(entry, exit_price, quantity, venue, maker_entry=maker_entry)
     if venue is None:
         gross = exit_price / entry - _ONE
         return TradeResult(gross, gross, _ZERO)
@@ -134,6 +144,47 @@ def trade_result(
     return TradeResult(received / paid - _ONE, cautious, fees)
 
 
+def _short_trade_result(
+    entry: Decimal,
+    exit_price: Decimal,
+    quantity: Decimal,
+    venue: VenueCost | None,
+    *,
+    maker_entry: bool,
+) -> TradeResult:
+    """A short lot: sold at ``entry`` (the sell fee applies), bought back at ``exit_price``.
+
+    Profit is a fraction of the entry notional. Carry (borrow, funding) is not in it: the
+    simulated broker books carry as separate cash charges, logged by the loop.
+    """
+
+    if venue is None:
+        gross = _ONE - exit_price / entry
+        return TradeResult(gross, gross, _ZERO)
+    entry_fee = (venue.maker_fee if maker_entry else venue.taker_fee) + venue.sell_fee
+    proceeds = entry * (_ONE - entry_fee)
+    cost = exit_price * (_ONE + venue.taker_fee)
+    cut = BpsSlippageModel(
+        fixed_bps=venue.slippage * _BPS, half_spread_bps=venue.half_spread * _BPS
+    )
+    worse_entry = cut.adjust(
+        reference_price=entry, side=OrderSide.SELL, quantity=quantity, bar_volume=_ZERO
+    )
+    worse_exit = cut.adjust(
+        reference_price=exit_price, side=OrderSide.BUY, quantity=quantity, bar_volume=_ZERO
+    )
+    worse_proceeds = worse_entry * (_ONE - venue.taker_fee - venue.sell_fee)
+    cautious = (worse_proceeds - worse_exit * (_ONE + venue.taker_fee)) / entry
+    fees = quantity * (entry * entry_fee + exit_price * venue.taker_fee)
+    return TradeResult((proceeds - cost) / entry, cautious, fees)
+
+
+def _sign(plan: TradePlan) -> Decimal:
+    """+1 for a long, -1 for a short: the broker books a short as a negative quantity."""
+
+    return -_ONE if plan.is_short else _ONE
+
+
 @dataclass(frozen=True, slots=True)
 class UniverseItem:
     instrument: Instrument
@@ -152,6 +203,7 @@ class StepReport:
     exits: list[str] = field(default_factory=list)
     blocked: dict[str, str] = field(default_factory=dict)
     issues: list[str] = field(default_factory=list)
+    carry: list[str] = field(default_factory=list)  # simulated broker charges booked this step
 
 
 @dataclass(slots=True)
@@ -212,12 +264,16 @@ class PaperTrader:
 
         ``in_flight`` adjusts the bot's side for orders still working: shares already bought by
         a partly filled entry count as held (positive), shares already sold by a partly filled
-        exit count as gone (negative).
+        exit count as gone (negative). Quantities are signed as the broker books them: a short
+        is negative, and its in-flight amounts arrive already signed.
         """
 
         broker_qty = {p.instrument_id.symbol: p.quantity for p in account.positions}
         mismatched: set[str] = set()
-        stored = {s.position.plan.symbol: s.position.quantity for s in self.store.open_positions()}
+        stored = {
+            s.position.plan.symbol: _sign(s.position.plan) * s.position.quantity
+            for s in self.store.open_positions()
+        }
         for symbol, quantity in (in_flight or {}).items():
             stored[symbol] = stored.get(symbol, _ZERO) + quantity
         for symbol in set(broker_qty) | set(stored):
@@ -276,6 +332,13 @@ class PaperTrader:
         self.store.set_value(_entry_fill_key(plan.symbol), str(price))
         self.store.save_position(position, asset.value)
         report.fills.append(plan.symbol)
+        if plan.is_short:
+            # The ledger books owned lots only (it refuses a sell it holds no lot for); a short
+            # lives in the simulated broker's book, which keeps its own fills.
+            self._alert(
+                "info", "filled", f"SELL {quantity} {plan.symbol} @ {price} (short)", report
+            )
+            return
         venue = self._venue(asset)
         rate = _ZERO
         if venue is not None:
@@ -302,7 +365,10 @@ class PaperTrader:
             return None
 
     def _refresh_pending(self, now: datetime, report: StepReport) -> dict[str, Decimal]:
-        """Turn fills into positions; returns quantities bought by orders still working."""
+        """Turn fills into positions; returns quantities bought by orders still working.
+
+        The quantities are signed: what a short entry has already sold counts as negative.
+        """
 
         working: dict[str, Decimal] = {}
         for item in self.store.pending():
@@ -329,7 +395,9 @@ class PaperTrader:
                 if final is None or final.status not in _FINAL:
                     bought = (final or state).filled_quantity
                     if bought > 0:
-                        working[plan.symbol] = working.get(plan.symbol, _ZERO) + bought
+                        working[plan.symbol] = working.get(plan.symbol, _ZERO) + (
+                            _sign(plan) * bought
+                        )
                     continue
                 if final.filled_quantity > 0:  # the shares already bought are ours
                     self._open(plan, final, now, report)
@@ -337,7 +405,7 @@ class PaperTrader:
                 self.store.log("info", "loop", f"cancelled stale entry {cid}")
             elif state.filled_quantity > 0:
                 working[plan.symbol] = working.get(plan.symbol, Decimal("0")) + (
-                    state.filled_quantity
+                    _sign(plan) * state.filled_quantity
                 )
         return working
 
@@ -368,8 +436,9 @@ class PaperTrader:
             return
         if not self._holds(symbol):  # the broker stop sold everything first
             return
+        side = OrderSide.BUY if position.plan.is_short else OrderSide.SELL  # a short covers
         request = exit_order(
-            symbol, item.instrument.instrument_id, position.quantity, trade.exit_time
+            symbol, item.instrument.instrument_id, position.quantity, trade.exit_time, side
         )
         # Every sell gets its own id: the minute-based id repeats when a later position exits on
         # the same bar, and a broker would hand back the old, filled order for it.
@@ -405,7 +474,11 @@ class PaperTrader:
         self._settle_exit(position, item, pending, state, now, report)
 
     def _refresh_exits(self, now: datetime, report: StepReport) -> dict[str, Decimal]:
-        """Settle working sells; returns quantities already sold by sells still working."""
+        """Settle working sells; returns quantities already sold by sells still working.
+
+        Signed like the position: what a working cover has bought back counts as negative,
+        so subtracting it from the bot's (negative) short quantity shrinks the short.
+        """
 
         sold: dict[str, Decimal] = {}
         for stored in self.store.open_positions():
@@ -429,7 +502,7 @@ class PaperTrader:
                 continue
             working = self._settle_exit(stored.position, item, pending, state, now, report)
             if working > 0:
-                sold[symbol] = working
+                sold[symbol] = _sign(stored.position.plan) * working
         return sold
 
     def _settle_exit(
@@ -507,17 +580,19 @@ class PaperTrader:
         venue = self._venue(asset)
         key = _entry_fill_key(symbol)
         entry = Decimal(self.store.get_value(key) or position.plan.entry_price)
-        result = trade_result(entry, fill, quantity, venue, maker_entry=False)
-        record_fill_safely(
-            self.ledger,
-            self.store.log,
-            when,
-            symbol,
-            "sell",
-            quantity,
-            fill,
-            fee=quantity * fill * (venue.taker_fee + venue.sell_fee) if venue else _ZERO,
-        )
+        short = position.plan.is_short
+        result = trade_result(entry, fill, quantity, venue, maker_entry=False, short=short)
+        if not short:  # the ledger books owned lots only (see ``_open``)
+            record_fill_safely(
+                self.ledger,
+                self.store.log,
+                when,
+                symbol,
+                "sell",
+                quantity,
+                fill,
+                fee=quantity * fill * (venue.taker_fee + venue.sell_fee) if venue else _ZERO,
+            )
         # A position sold in parts writes one row per part, all with the same position id;
         # ``StateStore.closed_trades`` merges them back into one trade.
         position_id = f"{symbol}@{position.entry_time.isoformat()}"
@@ -555,7 +630,8 @@ class PaperTrader:
         self._alert(
             "info" if result.profit_ratio >= 0 else "warning",
             "closed",
-            f"SELL {quantity} {symbol} @ {fill} ({result.profit_ratio:+.2%} after fees, "
+            f"{'BUY to cover' if short else 'SELL'} {quantity} {symbol} @ {fill} "
+            f"({result.profit_ratio:+.2%} after fees, "
             f"cautious {result.cautious_profit_ratio:+.2%}, {reason.value})",
             report,
         )
@@ -624,7 +700,7 @@ class PaperTrader:
                 continue
             working = self._settle_stop(stored.position, item, stop, state, now, report)
             if working > 0:
-                sold[symbol] = working
+                sold[symbol] = _sign(stored.position.plan) * working  # signed as in exits
         return sold
 
     def _cancel_stop(
@@ -669,7 +745,8 @@ class PaperTrader:
         than the broker holds (``held``, from this step's snapshot), and no stop is placed or
         changed for a symbol whose quantity is in dispute: either could sell shares the bot
         does not own. Stocks and ETFs get whole shares only, because Alpaca keeps a fractional
-        order for one day at most; the fraction is left to the loop's own stop.
+        order for one day at most; the fraction is left to the loop's own stop. A short gets
+        the mirror image: a buy stop above the price, which only ever moves down.
         """
 
         for stored in self.store.open_positions():
@@ -681,25 +758,32 @@ class PaperTrader:
             asset = item.instrument.asset_class
             if not self._wants_broker_stop(position, asset, now):
                 continue
-            quantity = min(position.quantity, held.get(symbol, _ZERO))
+            short = position.plan.is_short
+            # Held in the position's own direction only: a short is negative at the broker.
+            quantity = min(position.quantity, _sign(position.plan) * held.get(symbol, _ZERO))
             if asset in {AssetClass.EQUITY, AssetClass.ETF}:
                 quantity = quantity.to_integral_value(rounding=ROUND_DOWN)
             if quantity <= 0:
                 continue
-            stop_price = position.stop.quantize(tick(position.stop), rounding=ROUND_DOWN)
+            stop_price = position.stop.quantize(
+                tick(position.stop), rounding=ROUND_UP if short else ROUND_DOWN
+            )
             raw = self.store.get_value(_stop_key(symbol))
             if raw:
                 current = json.loads(raw)
                 same_size = Decimal(current["quantity"]) == quantity
-                if Decimal(current["stop"]) >= stop_price and same_size:
+                resting = Decimal(current["stop"])
+                unchanged = resting <= stop_price if short else resting >= stop_price
+                if unchanged and same_size:
                     continue
                 if not self._cancel_stop(position, item, now, report) or not self._holds(symbol):
                     continue
+            side = OrderSide.BUY if short else OrderSide.SELL
             seq = int(self.store.get_value(_exit_seq_key(symbol)) or 0) + 1
             request = BrokerOrderRequest(
-                client_order_id=f"{client_order_id(symbol, OrderSide.SELL, now)}-stop-{seq}",
+                client_order_id=f"{client_order_id(symbol, side, now)}-stop-{seq}",
                 instrument_id=item.instrument.instrument_id,
-                side=OrderSide.SELL,
+                side=side,
                 quantity=quantity,
                 order_type=OrderType.STOP,
                 stop_price=stop_price,
@@ -719,6 +803,9 @@ class PaperTrader:
     # ---- the step ---------------------------------------------------------------------
     def step(self, now: datetime, bars: Mapping[str, Sequence[Bar]]) -> StepReport:
         report = StepReport(now)
+        # Unrestricted only: carry, roll, expiry and liquidation on the simulated book, after
+        # the bar's marks (run_paper feeds them before the step) and before any equity is read.
+        self._accrue_carry(now, report)
         if self.store.kill_switch_on():
             report.killed = True
             for item in self.store.pending():
@@ -778,7 +865,7 @@ class PaperTrader:
             else:
                 self.store.save_position(position, stored.asset_class)  # persist trailed stop
 
-        if healthy and self.broker_breaker.healthy:
+        if healthy and self.broker_breaker.healthy and not report.unknown_state:
             self._entries(now, bars, report)
             self._refresh_pending(now, report)  # instant fills become positions now
         if self.broker_stops and self.broker_breaker.healthy and not report.unknown_state:
@@ -792,6 +879,84 @@ class PaperTrader:
             self.store.record_equity(now, refreshed.equity, refreshed.cash)
             self._daily_summary(now, refreshed, report)
         return report
+
+    # ---- carry on the simulated book (unrestricted mode) -------------------------------
+    def _accrue_carry(self, now: datetime, report: StepReport) -> None:
+        """Run the simulated broker's ``accrue`` once and record what it did.
+
+        Every charge (funding, financing, borrow, roll, liquidation fee) becomes a ``carry``
+        event and a line in ``report.carry``. A position the broker closed by itself
+        (liquidation or expiry) is booked as a closed trade and dropped from the bot's
+        records, so the next reconcile does not mistake it for a mismatch. Other brokers
+        (halal and conventional modes) have no carry and are left alone.
+        """
+
+        broker = self.broker
+        if not isinstance(broker, SimDerivativesBroker):
+            return
+        seen = len(broker.fills())
+        try:
+            charges = broker.accrue(now)
+        except Exception as exc:
+            self._alert("critical", "carry failed", f"{exc!r}; new entries paused", report)
+            report.unknown_state = True
+            return
+        for charge in charges:
+            line = (
+                f"{charge.kind} {charge.symbol} {charge.amount:+} "
+                f"({charge.at.astimezone(UTC).date().isoformat()})"
+            )
+            report.carry.append(line)
+            self.store.log("info", "carry", line)
+        for fill in broker.fills()[seen:]:
+            forced = fill.client_order_id.split("-", 1)[0]
+            if forced in _FORCED_CLOSES:
+                self._forced_close(fill, _FORCED_CLOSES[forced], now, report)
+
+    def _forced_close(
+        self, fill: ExecutionFill, reason: ExitReason, now: datetime, report: StepReport
+    ) -> None:
+        """Book a broker-initiated close (liquidation or expiry) against the bot's position."""
+
+        symbol = fill.instrument_id.symbol
+        what = "liquidated" if reason is ExitReason.STOP_LOSS else "expired"
+        stored = next(
+            (s for s in self.store.open_positions() if s.position.plan.symbol == symbol), None
+        )
+        item = self.universe.get(symbol)
+        if stored is None or item is None:
+            self._alert(
+                "critical", what, f"{symbol}: broker closed {fill.quantity} @ {fill.price}", report
+            )
+            return
+        # The broker cancelled the symbol's resting orders; the bot stops tracking them.
+        self.store.set_value(_exit_key(symbol), "")
+        self.store.set_value(_stop_key(symbol), "")
+        pending = {
+            "cid": fill.client_order_id,
+            "submitted": now.isoformat(),
+            "exit_time": now.isoformat(),
+            "reason": reason.value,
+            "trigger": str(fill.price),
+        }
+        state = BrokerOrderState(
+            client_order_id=fill.client_order_id,
+            venue_order_id=fill.venue_order_id,
+            instrument_id=fill.instrument_id,
+            status=OrderStatus.FILLED,
+            submitted_quantity=fill.quantity,
+            filled_quantity=fill.quantity,
+            average_fill_price=fill.price,
+            updated_at=now,
+        )
+        # The broker is flat in this symbol now: the whole stored position is gone.
+        self._finish_exit(stored.position, item, pending, stored.position.quantity, state, report)
+        self._alert(
+            "critical",
+            what,
+            f"{symbol}: the simulated broker closed {fill.quantity} @ {fill.price} by itself",
+            report,
+        )
 
     def _tracked_order_ids(self) -> frozenset[str]:
         ids = {item["client_order_id"] for item in self.store.pending()}
@@ -834,6 +999,12 @@ class PaperTrader:
             plan = self.signal(symbol, series)
             if plan is None:
                 continue
+            if plan.is_short and not self.pipeline.shariah.profile.unrestricted:
+                reason = "short plans need unrestricted mode"
+                self.store.record_decision(now, symbol, False, reason, _ZERO, [])
+                self.store.log("info", "loop", f"{symbol} plan dropped: {reason}")
+                report.blocked[symbol] = reason
+                continue
             self._request_reviews(plan, now)
             account = self.broker.account()
             marks = {
@@ -859,7 +1030,7 @@ class PaperTrader:
                     positions=tuple(
                         RiskPosition(
                             s.position.plan.symbol,
-                            s.position.quantity,
+                            _sign(s.position.plan) * s.position.quantity,
                             marks[s.position.plan.symbol],
                             s.position.stop,
                         )
@@ -914,7 +1085,8 @@ class PaperTrader:
             self.board.post_task(
                 plan.symbol,
                 role,
-                f"Long {plan.symbol} planned: entry {plan.entry_price}, stop {plan.stop_loss}, "
+                f"{'Short' if plan.is_short else 'Long'} {plan.symbol} planned: "
+                f"entry {plan.entry_price}, stop {plan.stop_loss}, "
                 f"target {plan.profit_target}. Review from the {role.value} seat.",
             )
         self.store.set_value(key, "posted")

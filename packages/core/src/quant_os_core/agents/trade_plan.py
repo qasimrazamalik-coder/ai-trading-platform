@@ -19,16 +19,23 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TradePlan(BaseModel):
-    """A long-only spot entry with its exit plan registered up front."""
+    """An entry with its exit plan registered up front.
+
+    Long by default. ``direction="short"`` (unrestricted paper mode only; the paper loop drops
+    it in every other mode) mirrors the geometry: the stop sits above the entry and the target
+    below. Risk, reward and stop distance are always positive magnitudes.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     symbol: str = Field(min_length=1, max_length=64)
+    direction: Literal["long", "short"] = "long"
     entry_price: Decimal = Field(gt=0)
     profit_target: Decimal = Field(gt=0)
     stop_loss: Decimal = Field(gt=0)
@@ -45,16 +52,27 @@ class TradePlan(BaseModel):
 
     @model_validator(mode="after")
     def check_geometry(self) -> TradePlan:
-        if not self.stop_loss < self.entry_price < self.profit_target:
+        if self.is_short:
+            if not self.profit_target < self.entry_price < self.stop_loss:
+                raise ValueError("short plan requires profit_target < entry_price < stop_loss")
+        elif not self.stop_loss < self.entry_price < self.profit_target:
             raise ValueError("long plan requires stop_loss < entry_price < profit_target")
         return self
 
     @property
+    def is_short(self) -> bool:
+        return self.direction == "short"
+
+    @property
     def risk_per_unit(self) -> Decimal:
+        if self.is_short:
+            return self.stop_loss - self.entry_price
         return self.entry_price - self.stop_loss
 
     @property
     def reward_per_unit(self) -> Decimal:
+        if self.is_short:
+            return self.entry_price - self.profit_target
         return self.profit_target - self.entry_price
 
     @property
