@@ -5,7 +5,8 @@
 It replays the real decision path that paper trading uses (``run_paper.build_trader``: the
 signal or the diversified core, the Shariah gate in the configured mode, protections, the
 risk engine, the edge-over-cost filter, exits and fees) over the daily bars in ``data/ohlc``,
-with the in-memory :class:`~quant_os_core.execution.broker.PaperBroker` in place of Alpaca.
+with the in-memory :class:`~quant_os_core.execution.broker.PaperBroker` in place of Alpaca (in
+unrestricted mode, an in-memory ``SimDerivativesBroker`` with carry costs, never a state file).
 It is offline: no broker or market-data calls, and no keys are needed.
 
 Execution model, kept cautious: every fund is marked at the day's close, orders fill at that
@@ -24,6 +25,7 @@ Every run is saved under ``--out`` (default ``reports/backtests``):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
 import os
@@ -39,6 +41,18 @@ from typing import Any
 
 from quant_os_core.agents.exits import Bar
 from quant_os_core.execution.broker import PaperBroker
+from quant_os_core.execution.contracts import load_contracts
+from quant_os_core.execution.sim_derivatives import SimDerivativesBroker
+
+# What an unrestricted backtest does not price. Short, stable strings: reports are compared.
+UNMODELLED_COSTS = (
+    "roll spread and slippage: fees only",
+    "next-contract expiry after a roll",
+    "financing charged as a flat rate on both sides",
+    "funding at the spec's fixed rate, not the historical one",
+    "margin calls checked at the daily close only",
+)
+_FORCED_PREFIXES = ("LIQ-", "EXPIRY-")
 
 WARMUP = 200  # bars before the first step: indicators need history
 LOOKBACK = 260  # bars handed to the bot each step (about the live 320 calendar days)
@@ -76,6 +90,9 @@ class BacktestResult:
     closed_trades: list[dict[str, Any]]
     equity: list[tuple[datetime, Decimal]] = field(repr=False)
     buy_and_hold: dict[str, float]
+    unmodelled_costs: tuple[str, ...] = ()
+    carry_total: Decimal | None = None  # unrestricted only: funding, financing, borrow, fees
+    forced_closes: int | None = None  # unrestricted only: liquidations and expiry closes
 
     @property
     def years(self) -> float:
@@ -112,9 +129,15 @@ class BacktestResult:
         def pct(value: float | Decimal | None) -> str:
             return "n/a" if value is None else f"{float(value):+.2%}"
 
+        carry: dict[str, Any] = {}
+        if self.carry_total is not None:
+            carry = {"carry_total": f"{self.carry_total:.4f}", "forced_closes": self.forced_closes}
         return {
             "strategy": self.strategy,
             "shariah_mode": self.shariah_mode,
+            "destination": "backtest",
+            "unmodelled_costs": self.unmodelled_costs,
+            **carry,
             "cash": str(self.cash),
             "start": self.start.date().isoformat(),
             "end": self.end.date().isoformat(),
@@ -151,7 +174,12 @@ def replay(
 ) -> BacktestResult:
     """Run the bot over ``history`` (symbol -> daily bars, oldest first) from ``cash``."""
 
-    from quant_os_core.ops.run_paper import build_trader, shariah_mode
+    from quant_os_core.ops.run_paper import (
+        _require_unit_contracts,
+        build_trader,
+        shariah_mode,
+        unrestricted_max_leverage,
+    )
 
     # build_trader constructs its Alpaca adapter, which wants keys. The adapter is replaced
     # by the in-memory broker below before any call, so placeholders are enough and nothing
@@ -173,7 +201,19 @@ def replay(
         for name, prior in saved.items():
             if prior is None:
                 os.environ.pop(name, None)
-    broker = PaperBroker(initial_cash=cash, fee_rate=fee_rate, slippage_bps=slippage_bps)
+    unrestricted = shariah_mode(dict(config)) == "unrestricted"
+    broker: PaperBroker | SimDerivativesBroker
+    if unrestricted:
+        # In memory, same contract specs and leverage as the paper path; no state file, so
+        # nothing reaches the unrestricted paper book or trading.db. PaperTrader.step runs
+        # ``accrue`` once per bar, so it is not called again here.
+        contracts = load_contracts(Path(config.get("contracts_path", "config/contracts.json")))
+        _require_unit_contracts(dict(config), contracts)
+        broker = SimDerivativesBroker(
+            contracts, cash, fee_rate, slippage_bps, unrestricted_max_leverage(dict(config))
+        )
+    else:
+        broker = PaperBroker(initial_cash=cash, fee_rate=fee_rate, slippage_bps=slippage_bps)
     trader.broker = broker
     # Alerts go to the scratch state log only: a backtest must not message your phone or
     # webhooks (and waiting on them would make it crawl).
@@ -198,7 +238,13 @@ def replay(
             if series[position[s]].time > day:
                 continue
             bars[s] = series[max(0, position[s] - LOOKBACK + 1) : position[s] + 1]
-            broker.update_mark(trader.universe[s].instrument.instrument_id, bars[s][-1].close)
+            instrument_id = trader.universe[s].instrument.instrument_id
+            if isinstance(broker, SimDerivativesBroker):
+                # no tradable contract: its orders are rejected, never priced from a guess
+                with contextlib.suppress(ValueError):
+                    broker.update_mark(instrument_id, bars[s][-1].close, bars[s][-1].time)
+            else:
+                broker.update_mark(instrument_id, bars[s][-1].close)
         if i < WARMUP or (start is not None and day < start):
             continue
         report = trader.step(day + timedelta(hours=21), bars)  # after the US close
@@ -219,6 +265,13 @@ def replay(
         window = [b for b in history[s] if first <= b.time <= last]
         if window:
             held[s] = float(window[-1].close / window[0].close - 1)
+    carry_total: Decimal | None = None
+    forced_closes: int | None = None
+    if isinstance(broker, SimDerivativesBroker):
+        carry_total = sum((c.amount for c in broker.carry_charges()), Decimal(0))
+        forced_closes = sum(
+            1 for f in broker.fills() if f.client_order_id.startswith(_FORCED_PREFIXES)
+        )
     return BacktestResult(
         strategy=_strategy_name(config),
         shariah_mode=shariah_mode(dict(config)),
@@ -232,6 +285,9 @@ def replay(
         closed_trades=list(reversed(trader.store.recent("closed_trades", 100_000))),
         equity=equity,
         buy_and_hold=held,
+        unmodelled_costs=UNMODELLED_COSTS if unrestricted else (),
+        carry_total=carry_total,
+        forced_closes=forced_closes,
     )
 
 
