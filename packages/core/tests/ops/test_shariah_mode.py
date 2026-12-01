@@ -351,3 +351,23 @@ def test_the_unrestricted_profile_itself_refuses_live_trading(
     monkeypatch.setattr(settings_mod, "get_settings", lambda: Live())
     with pytest.raises(ValueError, match="paper and backtest only"):
         ShariahProfile.unrestricted()  # any caller, not only the paper runner
+
+
+def test_unrestricted_live_needs_the_exact_third_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quant_os_core import settings as settings_mod
+    from quant_os_core.shariah.rules import LIVE_UNRESTRICTED_ACK
+
+    class LiveWrongKey:
+        live_trading_enabled = True
+        live_unrestricted_ack = "yes"
+
+    class LiveThirdKey:
+        live_trading_enabled = True
+        live_unrestricted_ack = LIVE_UNRESTRICTED_ACK
+
+    monkeypatch.setattr(settings_mod, "get_settings", lambda: LiveWrongKey())
+    with pytest.raises(ValueError, match="live_unrestricted_ack"):
+        ShariahProfile.unrestricted()
+    monkeypatch.setattr(settings_mod, "get_settings", lambda: LiveThirdKey())
+    profile = ShariahProfile.unrestricted()
+    assert profile.simulation_unrestricted and not profile.halal

@@ -153,16 +153,23 @@ class ShariahProfile:
         NOT halal. Every instrument and order type is allowed: futures, options, perpetuals,
         CFDs, forex, leveraged tokens, margin, financing and short selling (R1-R5, R10 and the
         R6, R7, R13 screens are skipped). Only R14 (licensed venue) stays. Leverage is capped
-        by ``unrestricted_risk_limits`` and every other risk rule stays in force. The paper
-        loop refuses this mode when live trading is enabled.
+        by ``unrestricted_risk_limits`` and every other risk rule stays in force.
 
-        Raises ``ValueError`` when live trading is enabled, so every caller inherits the check.
+        Live use needs a third key on top of the two-key interlock (GUARDRAILS rule 17a):
+        ``live_unrestricted_ack`` must equal ``LIVE_UNRESTRICTED_ACK``. Without it, raises
+        ``ValueError`` when live trading is enabled, so every caller inherits the check.
         """
 
         from quant_os_core.settings import get_settings
 
-        if get_settings().live_trading_enabled:
-            raise ValueError("shariah_mode 'unrestricted' is paper and backtest only; live is on")
+        settings = get_settings()
+        if settings.live_trading_enabled and (
+            getattr(settings, "live_unrestricted_ack", "") != LIVE_UNRESTRICTED_ACK
+        ):
+            raise ValueError(
+                "shariah_mode 'unrestricted' is paper and backtest only unless "
+                "live_unrestricted_ack is set; live is on"
+            )
         return cls(
             madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO,
             allow_pre_settlement_resale=True,
@@ -420,6 +427,8 @@ def halal_risk_limits(**overrides: Decimal) -> RiskLimits:
 
 
 MAX_UNRESTRICTED_LEVERAGE = Decimal("4.0")  # Reg T intraday ceiling; owner decision 2026-12-01
+# Third key for live unrestricted trading (GUARDRAILS rule 17a, owner decision 2026-12-01).
+LIVE_UNRESTRICTED_ACK = "I_ACCEPT_LEVERAGE_DERIVATIVES_AND_SHORT_SELLING_RISK"
 
 
 def unrestricted_risk_limits(

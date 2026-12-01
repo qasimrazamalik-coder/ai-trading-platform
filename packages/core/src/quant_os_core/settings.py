@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     live_trading_enabled: bool = False
     live_trading_ack: str = ""
+    # Third key (owner decision, 1 Dec 2026): lets the not-halal unrestricted mode run live.
+    # Only read when the two-key interlock above is already satisfied.
+    live_unrestricted_ack: str = ""
     database_url: str = "postgresql://quant:quant@localhost:5432/quant"
     nats_url: str = "nats://localhost:4222"
     valkey_url: str = "redis://localhost:6379/0"

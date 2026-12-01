@@ -110,6 +110,15 @@ The owner asked to backtest, paper trade and test strategies on every kind of tr
     go to the agent board (tasks, reports, paper proposals). Over HTTP it requires a 32+
     character token; expose it only through HTTPS, and rotate the token if a URL leaks.
 17. Live trading requires the two-key production interlock; adapters ship disabled.
+    17a. (Owner decision, 1 Dec 2026, for the open-source research release.) The unrestricted
+    mode may run live only with a third key on top of rule 17:
+    `QUANT_OS_LIVE_UNRESTRICTED_ACK=I_ACCEPT_LEVERAGE_DERIVATIVES_AND_SHORT_SELLING_RISK`.
+    Without it the mode stays paper and backtest only. The leverage hard cap (4.0), R14 and
+    risk rules 9-13 still apply live. The halal and conventional modes are unchanged.
+    17b. On-chain (DEX) execution follows the same keys: simulated swaps against quoted pools
+    by default; signing a real transaction needs the rule 17 interlock and a wallet key from
+    the environment or a secrets manager (rule 18). Rule 16 is unchanged: the MCP server
+    never signs, places or cancels live orders.
 18. Secrets come from environment variables or a secrets manager, never from files in the repo.
 
 ## Disclaimer
