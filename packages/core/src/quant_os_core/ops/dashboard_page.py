@@ -10,8 +10,8 @@ PAGE = """<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8">
 <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600;750&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap" rel="stylesheet">
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
-:root{--bg:#eef1f3;--panel:#fff;--ink:#1b2a33;--soft:#5b6b74;--line:#d5dde1;--up:#1f7a6b;--down:#b4442e;--act:#3b4ba8;--gold:#9a7622;--r:6px}
-@media (prefers-color-scheme:dark){:root{--bg:#15212a;--panel:#1c2b35;--ink:#e3e9ec;--soft:#9aabb4;--line:#2c3e49;--up:#4cb8a3;--down:#e0775f;--act:#8f9cf0;--gold:#d8b35a}}
+:root{--bg:#eef1f3;--panel:#fff;--ink:#1b2a33;--soft:#5b6b74;--line:#d5dde1;--up:#1f7a6b;--down:#b4442e;--act:#3b4ba8;--gold:#9a7622;--banner:#b4442e;--r:6px}
+@media (prefers-color-scheme:dark){:root{--bg:#15212a;--panel:#1c2b35;--ink:#e3e9ec;--soft:#9aabb4;--line:#2c3e49;--up:#4cb8a3;--down:#e0775f;--act:#8f9cf0;--gold:#d8b35a;--banner:#a63d29}}
 *{box-sizing:border-box}html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.5 "Public Sans",system-ui,sans-serif;font-variant-numeric:tabular-nums}
 html[lang=ar] body{font-family:"Noto Naskh Arabic","Public Sans",system-ui,sans-serif;line-height:1.75}
@@ -19,7 +19,7 @@ html[lang=ur] body{font-family:"Noto Nastaliq Urdu","Noto Naskh Arabic","Public 
 html[lang=ur] h2,html[lang=ur] h3,html[lang=ur] nav h1{line-height:2}
 .app{display:grid;grid-template-columns:210px minmax(0,1fr);min-height:100vh}
 nav{padding:20px 14px;border-inline-end:1px solid var(--line);position:sticky;top:0;height:100vh;overflow-y:auto}
-nav h1{font-size:19px;font-weight:750;margin:0 0 4px}nav p{color:var(--soft);font-size:13px;margin:0 0 20px}nav p.banner{background:var(--down);color:#fff;font-weight:650;padding:6px 8px;border-radius:6px}nav p.banner[hidden]{display:none}
+nav h1{font-size:19px;font-weight:750;margin:0 0 4px}nav p{color:var(--soft);font-size:13px;margin:0 0 20px}nav p.banner{background:var(--banner);color:#fff;font-weight:650;padding:6px 8px;border-radius:6px}nav p.banner[hidden]{display:none}
 nav button{display:block;width:100%;text-align:start;background:none;border:0;color:var(--ink);font:inherit;padding:9px 10px;border-radius:var(--r);cursor:pointer}
 nav button[aria-current=page]{background:var(--panel);font-weight:600;box-shadow:inset 3px 0 0 var(--act)}
 [dir=rtl] nav button[aria-current=page]{box-shadow:inset -3px 0 0 var(--act)}

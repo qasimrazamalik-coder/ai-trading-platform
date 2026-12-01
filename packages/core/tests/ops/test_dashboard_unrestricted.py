@@ -98,3 +98,19 @@ def test_guide_note_is_true_in_every_mode() -> None:
 
 def test_kpi_mode_names_unrestricted_not_halal() -> None:
     assert '"mode_"+md' in PAGE and i18n.EN["mode_unrestricted"] == "Unrestricted (not halal)"
+
+
+def _luminance(hex_colour: str) -> float:
+    channels = [int(hex_colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def test_banner_text_meets_wcag_aa_contrast_in_both_themes() -> None:
+    assert "nav p.banner{background:var(--banner);color:#fff" in PAGE
+    light, dark = re.findall(r"--banner:(#[0-9a-fA-F]{6})", PAGE)[:2]
+    dark_block = PAGE.split("prefers-color-scheme:dark")[1].split("}}")[0]
+    assert f"--banner:{dark}" in dark_block
+    for background in (light, dark):
+        ratio = (1.0 + 0.05) / (_luminance(background) + 0.05)  # white text
+        assert ratio >= 4.5, (background, ratio)
