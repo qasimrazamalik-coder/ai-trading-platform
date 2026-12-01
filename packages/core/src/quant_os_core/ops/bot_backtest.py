@@ -25,7 +25,6 @@ Every run is saved under ``--out`` (default ``reports/backtests``):
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import json
 import os
@@ -240,9 +239,13 @@ def replay(
             bars[s] = series[max(0, position[s] - LOOKBACK + 1) : position[s] + 1]
             instrument_id = trader.universe[s].instrument.instrument_id
             if isinstance(broker, SimDerivativesBroker):
-                # no tradable contract: its orders are rejected, never priced from a guess
-                with contextlib.suppress(ValueError):
-                    broker.update_mark(instrument_id, bars[s][-1].close, bars[s][-1].time)
+                # no tradable contract: its orders are rejected, never priced from a guess.
+                # Only that case is skipped; a bad price or a naive timestamp must surface.
+                try:
+                    broker.data_symbol(instrument_id.symbol)
+                except ValueError:
+                    continue
+                broker.update_mark(instrument_id, bars[s][-1].close, bars[s][-1].time)
             else:
                 broker.update_mark(instrument_id, bars[s][-1].close)
         if i < WARMUP or (start is not None and day < start):
@@ -291,25 +294,61 @@ def replay(
     )
 
 
-def load_history(symbols: Sequence[str], data: Path) -> dict[str, list[Bar]]:
+def unrestricted_series(config: Mapping[str, Any]) -> dict[str, str] | None:
+    """Universe symbol -> the contract's price series, in unrestricted mode (else ``None``).
+
+    Same mapping as the paper path (``SimDerivativesBroker.data_symbol``); a symbol with no
+    tradable contract is absent, so it gets no bars and is reported as missing.
+    """
+
+    from quant_os_core.ops.run_paper import shariah_mode, unrestricted_max_leverage
+
+    if shariah_mode(dict(config)) != "unrestricted":
+        return None
+    contracts = load_contracts(Path(config.get("contracts_path", "config/contracts.json")))
+    probe = SimDerivativesBroker(
+        contracts, Decimal(1), Decimal(0), Decimal(0), unrestricted_max_leverage(dict(config))
+    )
+    out: dict[str, str] = {}
+    for row in config.get("universe") or []:
+        symbol = str(row["symbol"])
+        try:
+            out[symbol] = probe.data_symbol(symbol)
+        except ValueError:
+            continue
+    return out
+
+
+def load_history(
+    symbols: Sequence[str], data: Path, series: Mapping[str, str] | None = None
+) -> dict[str, list[Bar]]:
+    """Daily bars per universe symbol; ``series`` maps a symbol to the file it is priced from."""
+
     from quant_os_core.ops.run_paper import load_csv_bars
 
     out: dict[str, list[Bar]] = {}
     for symbol in symbols:
-        path = data / f"{symbol.replace('/', '-')}.csv"
+        if series is not None and symbol not in series:
+            continue
+        name = series[symbol] if series is not None else symbol
+        path = data / f"{name.replace('/', '-')}.csv"
         if path.exists():
             out[symbol] = load_csv_bars(path)
     return out
 
 
 def load_alpaca_history(
-    universe: Sequence[Mapping[str, Any]], days: int, save_to: Path | None = None
+    universe: Sequence[Mapping[str, Any]],
+    days: int,
+    save_to: Path | None = None,
+    series: Mapping[str, str] | None = None,
 ) -> dict[str, list[Bar]]:
     """Daily bars from Alpaca market data (needs the paper keys in the environment).
 
     Stocks and ETFs use the free IEX feed, adjusted for splits and dividends; crypto uses the
     crypto endpoint. With ``save_to`` the bars are also written as CSVs (``data/ohlc`` format),
-    so the run can be repeated offline later.
+    so the run can be repeated offline later. ``series`` (unrestricted mode) maps a universe
+    symbol to the contract's price series; bars come back keyed by the universe symbol.
     """
 
     from quant_os_core.market_data.free_sources import AlpacaBars, AlpacaCryptoBars
@@ -323,14 +362,20 @@ def load_alpaca_history(
     out: dict[str, list[Bar]] = {}
     for row in universe:
         symbol = str(row["symbol"])
-        source = crypto if row.get("asset_class") == "crypto" else stocks
-        bars = source.bars(symbol, start, stop, "1Day")
+        is_crypto = row.get("asset_class") == "crypto"
+        source = crypto if is_crypto else stocks
+        name = symbol
+        if series is not None:
+            if symbol not in series:
+                continue
+            name = series[symbol].replace("-", "/") if is_crypto else series[symbol]
+        bars = source.bars(name, start, stop, "1Day")
         if not bars:
             continue
         out[symbol] = bars
         if save_to is not None:
             save_to.mkdir(parents=True, exist_ok=True)
-            path = save_to / f"{symbol.replace('/', '-')}.csv"
+            path = save_to / f"{name.replace('/', '-')}.csv"
             with path.open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.writer(handle)
                 writer.writerow(["time", "high", "low", "close"])
@@ -403,13 +448,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.signal:
         config["signal"] = args.signal
     symbols = [str(row["symbol"]) for row in config.get("universe") or []]
+    series = unrestricted_series(config)
     if args.alpaca_days:
         history = load_alpaca_history(
-            config.get("universe") or [], args.alpaca_days, Path("data/alpaca")
+            config.get("universe") or [], args.alpaca_days, Path("data/alpaca"), series
         )
         source = "Alpaca"
     else:
-        history = load_history(symbols, args.data)
+        history = load_history(symbols, args.data, series)
         source = str(args.data)
     missing = sorted(set(symbols) - set(history))
     if missing:

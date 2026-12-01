@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -15,8 +16,16 @@ from quant_os_core.backtesting.models import OrderSide
 from quant_os_core.execution.broker import PaperBroker
 from quant_os_core.execution.models import BrokerOrderRequest
 from quant_os_core.execution.sim_derivatives import SimDerivativesBroker
+from quant_os_core.market_data import free_sources
 from quant_os_core.ops import paper_loop
-from quant_os_core.ops.bot_backtest import replay, save
+from quant_os_core.ops.bot_backtest import (
+    load_alpaca_history,
+    load_history,
+    main,
+    replay,
+    save,
+    unrestricted_series,
+)
 
 SEED = Path(__file__).resolve().parents[4] / "config" / "contracts.json"
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
@@ -27,18 +36,6 @@ def _bars(n: int) -> list[Bar]:
     out, price = [], Decimal("100")
     for i in range(n):
         price *= Decimal("1.001")
-        out.append(
-            Bar(T0 + timedelta(days=i), price * Decimal("1.01"), price * Decimal("0.99"), price)
-        )
-    return out
-
-
-def _pullback_bars(n: int) -> list[Bar]:
-    """The fixture of test_bot_backtest: an uptrend with a pullback every 40 days."""
-
-    out, price = [], Decimal("100")
-    for i in range(n):
-        price *= Decimal("0.97") if i % 40 == 39 else Decimal("1.004")
         out.append(
             Bar(T0 + timedelta(days=i), price * Decimal("1.01"), price * Decimal("0.99"), price)
         )
@@ -180,25 +177,123 @@ def test_summary_is_saved_with_the_new_fields(tmp_path: Path) -> None:
     assert saved["destination"] == "backtest" and saved["unmodelled_costs"]
 
 
+def _zigzag_bars(n: int) -> list[Bar]:
+    """+3% then -0.5%: a breakout-day limit buy fills on the dip; crashes and rallies close it."""
+
+    out, price = [], Decimal("100")
+    for i in range(n):
+        if i % 50 == 49:
+            price *= Decimal("0.85")
+        elif i % 70 == 69:
+            price *= Decimal("1.12")
+        else:
+            price *= Decimal("1.03") if i % 2 == 0 else Decimal("0.995")
+        out.append(
+            Bar(T0 + timedelta(days=i), price * Decimal("1.01"), price * Decimal("0.99"), price)
+        )
+    return out
+
+
 def test_halal_backtest_unchanged() -> None:
-    result = replay(HALAL, {"BTC/USD": _pullback_bars(420)}, Decimal("100"))
+    """Pinned to the pre-change code (base c0789b7): the same fixture and fee gave these values."""
+
+    result = replay(
+        HALAL, {"BTC/USD": _zigzag_bars(400)}, Decimal("1000"), fee_rate=Decimal("0.001")
+    )
+    assert result.orders > 0 and len(result.closed_trades) >= 1  # it really trades
     summary = result.summary()
     assert summary.pop("destination") == "backtest" and summary.pop("unmodelled_costs") == ()
     assert summary == {
-        "blocked": {},
-        "buy_and_hold": {"BTC/USD": "+101.8%"},
-        "cagr": "+0.00%",
-        "cash": "100",
-        "cautious_mean_trade": "n/a",
-        "closed_trades": 0,
-        "end": "2025-02-23",
-        "final_equity": "100.00",
-        "max_drawdown": "0.00%",
-        "orders": 0,
+        "blocked": {"protections": 12},
+        "buy_and_hold": {"BTC/USD": "+662.7%"},
+        "cagr": "+9.01%",
+        "cash": "1000",
+        "cautious_mean_trade": "+6.49%",
+        "closed_trades": 16,
+        "end": "2025-02-03",
+        "final_equity": "1048.12",  # after 0.1% fees per side
+        "max_drawdown": "0.81%",
+        "orders": 33,
         "shariah_mode": "halal",
         "start": "2024-07-19",
         "strategy": "donchian",
-        "total_return": "+0.00%",
-        "win_rate": "n/a",
-        "years": 0.6,
+        "total_return": "+4.81%",
+        "win_rate": "75%",
+        "years": 0.54,
     }
+
+
+def _write_csv(path: Path, bars: list[Bar]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "high", "low", "close"])
+        for bar in bars:
+            writer.writerow([bar.time.isoformat(), bar.high, bar.low, bar.close])
+
+
+def test_cli_loads_bars_from_the_contract_data_symbol(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = tmp_path / "ohlc"
+    _write_csv(data / "BTC-USD.csv", _bars(BARS))  # BTC-PERP's data_symbol; no BTC-PERP.csv
+    config = tmp_path / "paper.json"
+    config.write_text(json.dumps({**_config("unrestricted"), "state": str(tmp_path / "s.db")}))
+    out = tmp_path / "reports"
+    args = ["--config", str(config), "--cash", "1000", "--data", str(data), "--out", str(out)]
+    assert main(args) == 0
+    printed = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert printed["shariah_mode"] == "unrestricted" and printed["cash"] == "1000"
+
+
+def test_halal_cli_still_loads_by_universe_symbol(tmp_path: Path) -> None:
+    _write_csv(tmp_path / "BTC-USD.csv", _bars(BARS))  # BTC/USD -> BTC-USD.csv
+    assert list(load_history(["BTC/USD"], tmp_path)) == ["BTC/USD"]
+    assert load_history(["BTC-PERP"], tmp_path) == {}  # no mapping outside unrestricted mode
+
+
+def test_alpaca_loader_asks_for_the_mapped_crypto_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[str] = []
+
+    class FakeBars:
+        def __init__(self, key: str, secret: str) -> None:
+            pass
+
+        def bars(self, symbol: str, start: str, end: str, timeframe: str) -> list[Bar]:
+            asked.append(symbol)
+            return _bars(5)
+
+    monkeypatch.setenv("APCA_API_KEY_ID", "k")
+    monkeypatch.setenv("APCA_API_SECRET_KEY", "s")
+    monkeypatch.setattr(free_sources, "AlpacaCryptoBars", FakeBars)
+    monkeypatch.setattr(free_sources, "AlpacaBars", FakeBars)
+    universe = _config("unrestricted")["universe"]
+    series = unrestricted_series(_config("unrestricted"))
+    history = load_alpaca_history(universe, 30, tmp_path, series)
+    assert asked == ["BTC/USD"] and list(history) == ["BTC-PERP"]
+    assert (tmp_path / "BTC-USD.csv").exists()  # saved under the series name, loadable later
+    asked.clear()
+    load_alpaca_history([{"symbol": "BTC/USD", "asset_class": "crypto"}], 30)
+    assert asked == ["BTC/USD"]  # halal path unchanged
+
+
+def test_halal_has_no_series_mapping() -> None:
+    assert unrestricted_series(HALAL) is None
+
+
+def test_naive_bar_times_surface_instead_of_being_swallowed() -> None:
+    naive = [Bar(b.time.replace(tzinfo=None), b.high, b.low, b.close) for b in _bars(BARS)]
+    with pytest.raises(ValueError, match="timezone-aware"):
+        replay(_config("unrestricted"), {"BTC-PERP": naive}, Decimal("1000"))
+
+
+def test_symbol_without_a_contract_is_skipped_not_fatal(tmp_path: Path) -> None:
+    raw = json.loads(SEED.read_text("utf-8"))
+    del raw["contracts"]["BTC-PERP"]
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps(raw), "utf-8")
+    config = _config("unrestricted", path)
+    result = replay(config, {"BTC-PERP": _bars(BARS)}, Decimal("1000"))
+    assert result.orders == 0 and result.final_equity == Decimal("1000")
