@@ -278,10 +278,26 @@ CATALOG: tuple[ZooEntry, ...] = (
         "microstructure",
         "quant_os_core.strategies.microstructure",
     ),
-    _plan("queue_model", "Queue position and latency model", "microstructure", 5, "hftbacktest"),
-    _plan("cex_execution", "Realistic CEX execution", "execution", 5, "Hummingbot, ccxt"),
-    _plan(
-        "dex_execution", "DEX AMM execution (Uniswap v2/v3 math, gas)", "execution", 5, "Hummingbot"
+    _done(
+        "queue_model",
+        "Queue position and latency model",
+        "microstructure",
+        "quant_os_core.execution.lob",
+        "hftbacktest",
+    ),
+    _done(
+        "cex_execution",
+        "Realistic CEX execution (order book walk, fees, latency, exchange rules)",
+        "execution",
+        "quant_os_core.execution.lob",
+        "Hummingbot, ccxt",
+    ),
+    _done(
+        "dex_execution",
+        "DEX AMM execution (Uniswap v2/v3 math, gas, sandwich exposure; simulated)",
+        "execution",
+        "quant_os_core.execution.amm",
+        "Hummingbot",
     ),
     # Portfolio
     _done(
@@ -290,7 +306,12 @@ CATALOG: tuple[ZooEntry, ...] = (
         "portfolio",
         "quant_os_core.portfolio.optimization",
     ),
-    _plan("dynamic_allocation", "Dynamic capital allocation", "portfolio", 5),
+    _done(
+        "dynamic_allocation",
+        "Dynamic capital allocation",
+        "portfolio",
+        "quant_os_core.portfolio.allocation",
+    ),
     # Validation
     _done(
         "deflated_sharpe",
