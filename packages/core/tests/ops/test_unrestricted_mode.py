@@ -582,3 +582,50 @@ def test_halal_still_fetches_by_its_own_symbols(
     out = run_paper.fetch_bars(trader, "1Day", 30, CircuitBreaker("data", failure_threshold=3))
     assert set(out) == {"AAPL", "BTC/USD"}
     assert stocks.calls == ["AAPL"] and crypto.calls == ["BTC/USD"]
+
+
+def _core_with_btc_long(
+    tmp_path: Path, quantity: str = "0.1"
+) -> tuple[CoreRebalancer, SimDerivativesBroker]:
+    trader, _ = run_paper.build_trader(_unr_config(tmp_path, strategy="core"))
+    assert isinstance(trader, CoreRebalancer)
+    broker = trader.broker
+    assert isinstance(broker, SimDerivativesBroker)
+    perp = trader.universe["BTC-PERP"].instrument
+    broker.update_mark(perp.instrument_id, Decimal("50000"), T0)
+    request = BrokerOrderRequest(
+        client_order_id="seed-btc",
+        instrument_id=perp.instrument_id,
+        side=OrderSide.BUY,
+        quantity=Decimal(quantity),
+        order_type=OrderType.MARKET,
+    )
+    assert broker.submit(request).status is OrderStatus.FILLED
+    return trader, broker
+
+
+def test_core_rebalancer_accrues_carry_in_unrestricted_mode(tmp_path: Path) -> None:
+    trader, broker = _core_with_btc_long(tmp_path)
+    later = T0 + timedelta(days=1)
+    broker.update_mark(
+        trader.universe["BTC-PERP"].instrument.instrument_id, Decimal("50000"), later
+    )
+    cash_before = broker.account().cash
+    report = trader.step(later, {})
+    funding = [c for c in broker.carry_charges() if c.kind == "funding"]
+    assert funding and funding[0].symbol == "BTC-PERP"  # 0.1 x 50000 x 0.03% a day
+    assert broker.account().cash == cash_before + sum(c.amount for c in funding)
+    assert report.carry and report.carry[0].startswith("funding BTC-PERP")
+    assert any(e["kind"] == "carry" for e in trader.store.recent("events"))
+
+
+def test_core_rebalancer_reports_a_liquidation(tmp_path: Path) -> None:
+    trader, broker = _core_with_btc_long(tmp_path, quantity="3")  # 150000 notional, 2x
+    later = T0 + timedelta(days=1)
+    # a mark of 1 loses about 150000 on 100000 cash: equity falls below maintenance
+    broker.update_mark(trader.universe["BTC-PERP"].instrument.instrument_id, Decimal("1"), later)
+    report = trader.step(later, {})
+    assert broker.positions() == ()  # the broker closed it at accrue
+    assert any(c.kind == "liquidation" for c in broker.carry_charges())
+    assert any(line.startswith("liquidation BTC-PERP") for line in report.carry)
+    assert any("liquidated" in issue and "BTC-PERP" in issue for issue in report.issues)

@@ -73,6 +73,34 @@ _FINAL = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJEC
 _FORCED_CLOSES = {"LIQ": ExitReason.STOP_LOSS, "EXPIRY": ExitReason.TIME}
 
 
+def accrue_sim_carry(
+    broker: SimDerivativesBroker, now: datetime, store: StateStore, report: StepReport
+) -> list[tuple[ExecutionFill, ExitReason]]:
+    """Run the simulated broker's ``accrue`` once: log each charge, return its forced closes.
+
+    Every charge (funding, financing, borrow, roll, liquidation fee) becomes a ``carry`` event
+    and a line in ``report.carry``. The returned fills are the closes the broker made by
+    itself (liquidation or expiry), each with the exit reason to book it under. Errors from
+    ``accrue`` propagate; the caller decides how to pause.
+    """
+
+    seen = len(broker.fills())
+    charges = broker.accrue(now)
+    for charge in charges:
+        line = (
+            f"{charge.kind} {charge.symbol} {charge.amount:+} "
+            f"({charge.at.astimezone(UTC).date().isoformat()})"
+        )
+        report.carry.append(line)
+        store.log("info", "carry", line)
+    forced = []
+    for fill in broker.fills()[seen:]:
+        prefix = fill.client_order_id.split("-", 1)[0]
+        if prefix in _FORCED_CLOSES:
+            forced.append((fill, _FORCED_CLOSES[prefix]))
+    return forced
+
+
 def _entry_fill_key(symbol: str) -> str:
     return f"entry_fill:{symbol}"
 
@@ -894,24 +922,14 @@ class PaperTrader:
         broker = self.broker
         if not isinstance(broker, SimDerivativesBroker):
             return
-        seen = len(broker.fills())
         try:
-            charges = broker.accrue(now)
+            forced = accrue_sim_carry(broker, now, self.store, report)
         except Exception as exc:
             self._alert("critical", "carry failed", f"{exc!r}; new entries paused", report)
             report.unknown_state = True
             return
-        for charge in charges:
-            line = (
-                f"{charge.kind} {charge.symbol} {charge.amount:+} "
-                f"({charge.at.astimezone(UTC).date().isoformat()})"
-            )
-            report.carry.append(line)
-            self.store.log("info", "carry", line)
-        for fill in broker.fills()[seen:]:
-            forced = fill.client_order_id.split("-", 1)[0]
-            if forced in _FORCED_CLOSES:
-                self._forced_close(fill, _FORCED_CLOSES[forced], now, report)
+        for fill, reason in forced:
+            self._forced_close(fill, reason, now, report)
 
     def _forced_close(
         self, fill: ExecutionFill, reason: ExitReason, now: datetime, report: StepReport
