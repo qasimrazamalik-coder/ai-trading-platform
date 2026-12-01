@@ -23,6 +23,15 @@
 - Separate state file `state/trading.unrestricted.db`. Dashboard banner, short positions
   shown as short, leverage setting label (English, Urdu, Arabic).
 
+### Rollback note
+
+- `TradePlan.direction` (`"long"` or `"short"`) is now written into every stored plan,
+  halal and conventional included. Older code reads plans with `extra="forbid"`, so after
+  rolling back to a commit before this branch it refuses those rows (open positions and
+  pending entries in the state files). Before rolling back, close every position and let
+  pending entries finish or cancel them, or strip `"direction"` from the stored plan JSON.
+  The new `closed_trades.carry` column and `carry_booked:*` keys are ignored by older code.
+
 ### Merged with main's unrestricted simulation mode (1 Dec 2026)
 
 - One unrestricted design: main's `ShariahProfile.unrestricted()` / `simulation_unrestricted`
