@@ -4,6 +4,22 @@
 
 ### Added
 
+- Reinforcement learning, roadmap phase 4 (`quant_os_core.rl`, PyTorch extra for agents):
+  - `env`: gym-style `PortfolioEnv` over historical returns (long-only softmax weights by
+    default; shorts and up to 4x gross only with `allow_short`), proportional costs, log-return
+    or differential-Sharpe reward, drawdown-increase constraint cost; `rollout`.
+  - `ppo`: PPO with GAE and synchronous data-parallel rollouts over several envs, and
+    PPO-Lagrangian constrained RL with a cost critic and dual ascent on a drawdown budget.
+  - `off_policy`: replay buffer, SAC (tanh-squashed, twin critics, auto entropy), TD3.
+  - `model_based`: PETS-style probabilistic dynamics ensemble and a CEM model-predictive
+    planner with risk aversion and turnover cost.
+  - `multi_agent`: a Kyle-style permanent-impact market for several agents, independent
+    Q-learners and a crowding/herding report.
+  - `evolution`, `nas`, `hyper`: OpenAI-ES and genetic neuro-evolution of policy weights,
+    regularised-evolution and random-search architecture search on validation data only,
+    and a context-conditioned hypernetwork forecaster.
+  Agents learn target weights in a research simulator only; a learned policy can trade only
+  by becoming a `TradePlan` and passing the full entry pipeline.
 - Deep forecasting zoo, roadmap phase 3 (`quant_os_core.forecasting.deep_zoo`, PyTorch extra):
   - `attention`: Temporal Fusion Transformer (variable selection, interpretable attention,
     quantiles), TimesNet, TimeMixer.

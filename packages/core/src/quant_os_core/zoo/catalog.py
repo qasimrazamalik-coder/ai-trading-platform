@@ -63,6 +63,7 @@ def _plan(key: str, name: str, family: str, phase: int, inspired_by: str = "") -
 
 _A = "quant_os_core.advanced."
 _DZ = "quant_os_core.forecasting.deep_zoo."
+_RL = "quant_os_core.rl."
 
 CATALOG: tuple[ZooEntry, ...] = (
     # Statistics and simulation
@@ -189,8 +190,8 @@ CATALOG: tuple[ZooEntry, ...] = (
     _done(
         "transfer_continual", "Transfer and continual learning", "online_learning", _DZ + "learning"
     ),
-    _plan("hypernetworks", "Hypernetworks", "optimisation", 4),
-    _plan("nas", "Neural architecture search", "optimisation", 4),
+    _done("hypernetworks", "Hypernetworks", "optimisation", _RL + "hyper"),
+    _done("nas", "Neural architecture search", "optimisation", _RL + "nas"),
     # Foundation models
     _done(
         "foundation_adapters",
@@ -219,15 +220,28 @@ CATALOG: tuple[ZooEntry, ...] = (
         "online_learning",
         _A + "online",
     ),
-    _plan("neuroevolution", "Neuro-evolution", "optimisation", 4),
+    _done("neuroevolution", "Neuro-evolution", "optimisation", _RL + "evolution"),
     # Reinforcement learning
-    _plan("ppo", "PPO", "reinforcement_learning", 4, "FinRL"),
-    _plan("sac", "SAC", "reinforcement_learning", 4, "FinRL"),
-    _plan("td3", "TD3", "reinforcement_learning", 4, "FinRL"),
-    _plan("constrained_rl", "Constrained RL (Lagrangian risk)", "reinforcement_learning", 4),
-    _plan("model_based_rl", "Model-based RL", "reinforcement_learning", 4),
-    _plan("multi_agent_rl", "Multi-agent RL", "reinforcement_learning", 4),
-    _plan("distributed_rl", "Distributed RL", "reinforcement_learning", 4),
+    _done(
+        "portfolio_env",
+        "Portfolio RL environment (gym-style)",
+        "reinforcement_learning",
+        _RL + "env",
+    ),
+    _done("ppo", "PPO", "reinforcement_learning", _RL + "ppo", "FinRL"),
+    _done("sac", "SAC", "reinforcement_learning", _RL + "off_policy", "FinRL"),
+    _done("td3", "TD3", "reinforcement_learning", _RL + "off_policy", "FinRL"),
+    _done(
+        "constrained_rl", "Constrained RL (Lagrangian risk)", "reinforcement_learning", _RL + "ppo"
+    ),
+    _done("model_based_rl", "Model-based RL", "reinforcement_learning", _RL + "model_based"),
+    _done("multi_agent_rl", "Multi-agent RL", "reinforcement_learning", _RL + "multi_agent"),
+    _done(
+        "distributed_rl",
+        "Distributed RL (synchronous data-parallel rollouts)",
+        "reinforcement_learning",
+        _RL + "ppo",
+    ),
     # Alpha discovery
     _done(
         "formulaic_alphas",
