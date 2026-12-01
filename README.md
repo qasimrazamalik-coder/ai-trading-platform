@@ -4,6 +4,14 @@ Open, self-hosted multi-asset quantitative trading research and execution platfo
 
 > Status: **Quant OS v1.0.0 research + paper release — defined v1 scope 100% complete.** Live adapters remain intentionally disabled.
 
+## Open-source research platform
+
+- Live demo (terminal, model zoo, strategy lab): https://qasimrazamalik-coder.github.io/ai-trading-platform/
+- Docs, FAQ and reading list: https://qasimrazamalik-coder.github.io/ai-trading-platform/docs/
+- Model zoo: `quant_os_core.zoo` lists every quant, ML, DL and RL technique and the module that
+  implements it; roadmap in `docs/superpowers/specs/2026-12-01-state-of-the-art-roadmap-design.md`.
+- Reading list: `docs/READING_LIST.md`. Contributing: `docs/CONTRIBUTING.md`.
+
 ## Principles
 
 - Deterministic financial core

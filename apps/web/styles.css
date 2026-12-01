@@ -230,3 +230,4 @@ h1 { font-size:24px; margin:5px 0 0; letter-spacing:-.035em; }
 @media (max-width: 1280px) { .lab { grid-template-columns:240px minmax(0,1fr); } .lab-side { grid-column:1 / -1; grid-template-columns:1fr 1fr; } }
 @media (max-width: 760px) { .lab { grid-template-columns:1fr; } .lab-controls { position:static; } .lab-side { grid-template-columns:1fr; } .lab-table th:nth-child(5), .lab-table td:nth-child(5) { display:none; } }
 @media (prefers-reduced-motion: reduce) { .lab-main[aria-busy="true"] { transition:none; } }
+.nav-item { text-decoration:none; }
