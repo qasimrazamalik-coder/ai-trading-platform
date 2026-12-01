@@ -4,6 +4,22 @@
 
 ### Added
 
+- Deep forecasting zoo, roadmap phase 3 (`quant_os_core.forecasting.deep_zoo`, PyTorch extra):
+  - `attention`: Temporal Fusion Transformer (variable selection, interpretable attention,
+    quantiles), TimesNet, TimeMixer.
+  - `mlp`: N-HiTS, KAN (Gaussian-RBF "FastKAN"), noisy top-k mixture of experts with a
+    load-balancing loss, multi-task forecaster with uncertainty-weighted losses.
+  - `probabilistic`: DeepAR (Gaussian or Student-t), Bayes-by-backprop and MC-dropout
+    networks, a conditional diffusion forecaster, an ODE-RNN neural ODE (RK4).
+  - `structured`: causal 1-D CNN, Gramian-angular-field 2-D CNN, GCN/GAT asset-graph
+    forecaster with optional learned adjacency, 3-D CNN over asset panels, DeepLOB with
+    mid-price labels.
+  - `learning`: masked-reconstruction and contrastive self-supervised pretraining, frozen or
+    partial fine-tuning, elastic weight consolidation, reservoir replay, continual training
+    with a backward-transfer matrix.
+  - `registry`: `zoo_specs()` lists the 14 single-series models as `ModelSpec`s for the
+    existing walk-forward comparison against naive, AR, EWMA and GARCH baselines;
+    `train_nll` fits probabilistic models on their own likelihood.
 - Automated alpha discovery, roadmap phase 2 (`quant_os_core.advanced`):
   - `alpha`: backward-looking formulaic operators (Qlib/101-Alphas style, reimplemented),
     `alpha158_lite` features, cross-sectional IC/RankIC, IC summary, turnover, quantile spread.
