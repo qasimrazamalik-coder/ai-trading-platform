@@ -132,6 +132,54 @@ The bot starts in halal mode. To paper trade without the Shariah screens:
 Conventional trades are not halal. Derivatives, margin and short selling stay blocked in both
 modes. Switch back the same way.
 
+### 4c. Unrestricted mode (not halal, paper and backtest only)
+
+Unrestricted mode allows derivatives, short selling and margin in simulation. It never
+reaches a live account. All its orders go to a simulated broker, not Alpaca.
+
+Switch to it:
+
+1. Close every position and cancel every open order in the current mode. Leaving
+   unrestricted later needs its simulated book flat too.
+2. Set `"shariah_mode": "unrestricted"` in the config, or set `shariah_mode` to
+   `unrestricted` in the dashboard settings panel, and save.
+3. Put only tradable symbols in the universe (below). The loop refuses to start if the
+   universe holds a contract with a multiplier other than 1, or if live trading is enabled.
+4. Restart the loop. It uses its own state file, `state/trading.unrestricted.db`, and sends a
+   warning alert at start.
+5. Start the dashboard with `--config paper_core.json` and no `--state`. It follows the mode
+   and shows the banner "Unrestricted — not halal, paper only".
+
+Leverage: `unrestricted.max_leverage` defaults to 2.0 and cannot go above 5.0. The settings
+panel can only lower the config value (applies at the next start). Each position is capped
+at 20% of equity on notional, long or short.
+
+Run an unrestricted backtest (same command as other modes, with the config above):
+
+```bash
+python -m quant_os_core.ops.bot_backtest --config paper_core.json --cash 1000 --data data/ohlc
+```
+
+It replays on the simulated broker with funding, financing, borrow, roll and liquidation.
+The saved report adds `destination`, `unmodelled_costs`, `carry_total` and `forced_closes`,
+so read it next to halal and conventional runs. Bars are loaded by each contract's
+`data_symbol` (BTC-PERP from `BTC-USD`, SPY from `SPY`).
+
+Symbols (`config/contracts.json`):
+
+| Symbol | Status | Why |
+|---|---|---|
+| BTC-PERP | tradable | Perpetual, multiplier 1; priced from the BTC-USD series. Funding is charged. |
+| SPY | tradable | Spot shares, used for stock shorts; borrow fee accrues on shorts only. |
+| ES | refused | No futures series, and multiplier 50 (the risk engine is not multiplier-aware yet). |
+| GC | refused | No gold futures series (an ETF is only a proxy), and multiplier 100. |
+| CL | refused | No crude oil series, and multiplier 1000. |
+| EURUSD | refused | No forex series, and multiplier 100000. |
+| XAUUSD | refused | No spot gold series, and multiplier 100. |
+
+A symbol becomes tradable only with its own price series and a multiplier of 1. The bot
+never prices a contract with a guess or a proxy.
+
 ### 5a. Watchdog alerts and broker stops
 
 | Alert | Meaning | What you do |

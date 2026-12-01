@@ -112,6 +112,10 @@ def snapshot(store: StateStore) -> dict[str, Any]:
         "positions": [
             {
                 "symbol": s.position.plan.symbol,
+                "direction": s.position.plan.direction,
+                # OpenPosition.highest is the lowest low seen for a short: label it so.
+                "extreme": str(s.position.highest),
+                "extreme_kind": "low" if s.position.plan.direction == "short" else "high",
                 "quantity": str(s.position.quantity),
                 "entry": str(s.position.plan.entry_price),
                 "stop": str(s.position.stop),

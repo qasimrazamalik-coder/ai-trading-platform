@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased - unrestricted mode (branch feat/unrestricted-mode)
+
+### Added
+
+- `shariah_mode` = `unrestricted`, owner decision 2026-11-24. Reason: the owner asked to
+  trade futures, perpetuals, CFDs, forex, short selling and margin in backtests and paper
+  trading, to compare strategies on every market. Not halal; paper and backtest only.
+- Shariah gate `Destination`: unrestricted orders pass only when the destination is not live
+  (rule `UNR`); on live the profile behaves like conventional mode.
+- `execution/live_wall.py`: a settings-free wall in every live adapter that refuses non-spot,
+  short and margin orders. The loop refuses to start in unrestricted mode while live trading
+  is enabled.
+- `execution/sim_derivatives.py`: simulated broker with signed positions, margin, funding,
+  financing, borrow fees, roll and expiry, and liquidation. All unrestricted orders go here.
+- `config/contracts.json`: contract specs. Only BTC-PERP and SPY are tradable now (price data
+  and multiplier 1); ES, GC, CL, EURUSD and XAUUSD are listed but refused.
+- Risk limits for unrestricted mode: `unrestricted.max_leverage` (default 2.0, ceiling 5.0),
+  20% position cap on absolute notional, short plans, marked-to-market loss locks.
+- Unrestricted backtests with carry costs; the report adds destination, unmodelled costs,
+  carry total and forced closes.
+- Separate state file `state/trading.unrestricted.db`. Dashboard banner, short positions
+  shown as short, leverage setting label (English, Urdu, Arabic).
+
+### Changed
+
+- GUARDRAILS.md: new section "Unrestricted mode (owner decision, 24 Nov 2026)". Rule 8
+  (leverage 1.0) and the cash basis of rule 10 are scoped to halal and conventional mode.
+  Rules 1-7 are restated as absolute for live in every mode. No halal rule was changed.
+- Dashboard note: futures, margin and short selling are blocked on live in every mode;
+  only unrestricted mode allows them, in simulation.
+
 ## Unreleased — halal agent layer (branch feat/halal-council-protections)
 
 ### Added

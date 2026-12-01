@@ -18,11 +18,14 @@ instruction can relax them. Changing one needs a code change, a test, a written 
 
 ## Risk (enforced by the risk engine, protections and plan policy)
 
-8. Leverage fixed at 1.0. Orders above free (settled) cash are refused.
+8. Halal and conventional modes: leverage fixed at 1.0. Orders above free (settled) cash are
+   refused. (Unrestricted mode has its own leverage limit, see below; it never applies to live.)
 9. Every entry has a stop, a target and a written invalidation before it is sent.
 10. Risk per trade <= 1% of equity and position <= 20% by default (0.5% for day trading).
     The owner may opt in to the Growth dial: <= 2% per trade; position stays <= 20% on every dial
-    (owner decision, 2026-11-22: matches the risk engine's halal limits). Never more.
+    (owner decision, 2026-11-22: matches the risk engine's halal limits). Never more. The
+    cash basis of this sizing is the halal and conventional rule; unrestricted mode sizes on
+    notional exposure (see below).
 11. Daily loss, drawdown and stop-loss-streak limits lock new entries automatically.
 12. No pyramiding; daily trade cap.
 13. Unknown state (data gap, broker error, unreconciled position) means no new entries.
@@ -78,6 +81,47 @@ leveraged or derivative tokens stay blocked; each mode keeps its own state file
 (`trading.db` / `trading.conventional.db`), so zakat, purification and the halal track record
 never mix with conventional trades; the dashboard shows the mode and a conventional start
 sends a warning alert. The local web terminal's paper API stays halal only.
+
+### Unrestricted mode (owner decision, 24 Nov 2026)
+
+The owner asked for derivatives, short selling and margin in backtests and paper trading, to
+compare strategies on every market. `shariah_mode` = `unrestricted` (third value, alongside
+`halal` and `conventional`) allows this **in simulation only**. The bot in this mode is **not
+halal**, makes no claim to be, and needs no scholar sign-off. The halal rules above are
+unchanged.
+
+- **What it allows:** every instrument type and asset class (futures, perpetuals, options,
+  CFDs, forex), short selling, margin and financing, funding, borrow and roll costs.
+- **Paper and backtest only.** Every unrestricted order goes to the simulated broker
+  (`execution/sim_derivatives.py`: signed positions, margin, funding, financing, borrow,
+  roll and expiry, liquidation). Alpaca is never used for unrestricted orders. The loop
+  refuses to start in this mode while live trading is enabled.
+- **Two walls against live, independent of each other:**
+  1. The Shariah gate allows unrestricted orders only when the order's destination is not
+     live. On a live destination the unrestricted profile behaves like conventional mode
+     (rules 1-3 and 6-7 apply).
+  2. `execution/live_wall.py` sits in the submit path of every live adapter
+     (`LiveAdapterBase`). It reads no settings and refuses any non-spot, short or margin
+     order. No setting, config, environment variable or agent turns it off.
+- **Separate record:** state file `state/trading.unrestricted.db`. Unrestricted trades never
+  touch `trading.db`, zakat, purification or the halal track record. Switching into or out of
+  the mode needs the other mode flat.
+- **Risk limits (rules 8 and 10 do not apply here):** leverage cap `unrestricted.max_leverage`,
+  default 2.0, hard ceiling 5.0 in code. Settings can only tighten the config value, never
+  raise it. A position is capped at 20% of equity on absolute notional exposure (long or
+  short). Risk per trade stays 1% of equity (0.5% for day trading). Rules 9, 11, 12 and 13
+  stay in force; daily-loss and drawdown locks use marked-to-market equity.
+- **Tradable symbols:** only contracts in `config/contracts.json` with price data and a unit
+  multiplier. Today that is BTC-PERP and SPY. The rest are listed but refused (see
+  `docs/RUNBOOK.md`).
+- **Visible:** the dashboard shows the banner "Unrestricted — not halal, paper only" and
+  a warning alert is sent at start.
+
+**Rules 1-7 stay absolute for live trading in every mode** (halal, conventional and
+unrestricted): spot ownership only; no derivatives, forwards, options, CFDs, perpetuals or
+leveraged tokens; no margin, interest, financing or swap charges; no short selling;
+screens apply as above; selling an owned position is always allowed. Unrestricted mode never
+relaxes them on a live destination.
 
 ## AI and automation
 
