@@ -24,6 +24,8 @@ from quant_os_core.market_data.corporate_actions import CorporateActionType
 from quant_os_core.market_data.models import MarketDataKind
 from quant_os_core.settings import get_settings
 from quant_os_core.strategies import create_default_registry
+from quant_os_core.zoo import CATALOG as ZOO_CATALOG
+from quant_os_core.zoo import summary as zoo_summary
 
 
 class MarketDataCapabilitiesResponse(BaseModel):
@@ -214,6 +216,24 @@ class HealthResponse(BaseModel):
     status: str
     service: str
     live_trading_enabled: bool
+
+
+class ZooEntryResponse(BaseModel):
+    key: str
+    name: str
+    family: str
+    status: str
+    module: str | None
+    phase: int
+    inspired_by: str
+
+
+class ZooResponse(BaseModel):
+    total: int
+    implemented: int
+    planned: int
+    families: dict[str, int]
+    entries: list[ZooEntryResponse]
 
 
 @asynccontextmanager
@@ -549,6 +569,18 @@ def execution_capabilities() -> ExecutionCapabilitiesResponse:
             "risk_gate_before_execution",
             "paper_first",
         ],
+    )
+
+
+@app.get("/zoo", response_model=ZooResponse)
+def model_zoo() -> ZooResponse:
+    info = zoo_summary()
+    return ZooResponse(
+        total=info["total"],
+        implemented=info["implemented"],
+        planned=info["planned"],
+        families=info["families"],
+        entries=[ZooEntryResponse.model_validate(entry.to_dict()) for entry in ZOO_CATALOG],
     )
 
 

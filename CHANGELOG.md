@@ -4,6 +4,25 @@
 
 ### Added
 
+- Advanced quant toolkit, roadmap phase 1 (`quant_os_core.advanced`): FFT cycles and
+  band-pass, Haar/db2 wavelets with denoising, Kalman local-level and dynamic hedge ratio,
+  particle filter for stochastic volatility, ADWIN and Page-Hinkley drift detectors, Gaussian
+  and Student-t copulas, quantile regression, Monte Carlo (GBM, stationary block bootstrap,
+  drawdown distribution), bandits (UCB1, Thompson, discounted Thompson, LinUCB) and Gaussian
+  process Bayesian optimisation. Research tools only: they rank, filter or tune; none can size
+  or send an order. Roadmap: `docs/superpowers/specs/2026-12-01-state-of-the-art-roadmap-design.md`.
+- Model zoo catalog (`quant_os_core.zoo`) of every implemented and planned technique, served at
+  `GET /zoo`, shown in a new "Model zoo" view of the web terminal, and published as a static
+  demo to GitHub Pages (`.github/workflows/pages.yml`, `scripts/export_zoo.py`).
+- Third key for live unrestricted trading (GUARDRAILS rules 17a and 17b, owner decision
+  2026-12-01). `Settings.live_unrestricted_ack` must equal `LIVE_UNRESTRICTED_ACK` before
+  `ShariahProfile.unrestricted()` accepts live trading; the two-key interlock, the 4.0
+  leverage cap, R14 and risk rules 9-13 still apply. On-chain execution is simulated by
+  default and signs only behind the same interlock with a key from the environment.
+  **Reason:** the owner is releasing the project as open-source research and wants every
+  method testable live, while an install that sets no keys stays paper only. Halal and
+  conventional modes are unchanged. Test:
+  `test_unrestricted_live_needs_the_exact_third_key`.
 - Research desk (`quant_os_core.desk`, design in `docs/AGENT_ORG.md`): hypothesis ledger with
   fingerprint and embedding dedup so a dead idea is never retested, trial counter for the
   deflated Sharpe, rewrite budget (3) and a holdout that can be opened once; a curator that
