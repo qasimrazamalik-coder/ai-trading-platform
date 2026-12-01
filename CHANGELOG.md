@@ -4,6 +4,21 @@
 
 ### Added
 
+- Microstructure and execution, roadmap phase 5:
+  - `execution.lob`: L2 order book (`Decimal`), microprice, imbalance, order-flow imbalance,
+    DeepLOB features, market orders that walk the book with partial fills and a slippage stop,
+    passive-order queue models (pessimistic, proportional, probabilistic), seeded latency,
+    exchange rules (tick, lot, minimum notional) and a CEX execution simulator with maker and
+    taker fees and stale-quote latency.
+  - `execution.amm`: Uniswap v2 and v3 swap math with contract-exact integer rounding,
+    concentrated-liquidity tick crossing, gas cost, minimum-out protection, sandwich exposure
+    and best-venue selection across CEX and DEX quotes. Pure math on supplied pool state: it
+    never signs, sends or broadcasts a transaction and holds no keys (GUARDRAILS 17b).
+  - `portfolio.allocation`: dynamic capital allocation across strategy sleeves (inverse
+    volatility, risk parity, fractional Kelly with shrinkage, volatility targeting, drawdown
+    throttle, Thompson-sampling and regime-conditional allocators), turnover budgets and
+    no-trade bands, and a causal walk-forward comparison net of costs. It proposes target
+    weights only; the risk engine and protections still decide orders.
 - Reinforcement learning, roadmap phase 4 (`quant_os_core.rl`, PyTorch extra for agents):
   - `env`: gym-style `PortfolioEnv` over historical returns (long-only softmax weights by
     default; shorts and up to 4x gross only with `allow_short`), proportional costs, log-return
