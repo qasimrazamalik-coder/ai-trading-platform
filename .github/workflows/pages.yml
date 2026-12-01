@@ -1,0 +1,52 @@
+name: Pages
+
+# Publishes the static web terminal (offline demo data plus a model zoo snapshot) to
+# GitHub Pages. The demo never talks to a broker and holds no secrets.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e .
+      - run: python scripts/export_zoo.py apps/web/zoo.json
+      - run: npm install --prefix apps/web --ignore-scripts
+      - run: npm --prefix apps/web run build
+      - run: |
+          mkdir -p site/dist
+          cp apps/web/index.html apps/web/styles.css apps/web/zoo.json site/
+          cp -r apps/web/dist/. site/dist/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

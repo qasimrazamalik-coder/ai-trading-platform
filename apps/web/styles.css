@@ -85,7 +85,7 @@ h1 { font-size:24px; margin:5px 0 0; letter-spacing:-.035em; }
 .primary-button { border:0; border-radius:8px; padding:10px 12px; background:linear-gradient(135deg, #55d8ad, #5b9ff6); color:#03110e; font-weight:800; font-size:11px; cursor:pointer; }
 .safety-note { display:grid; gap:3px; font-size:10px; }.safety-note strong { color:var(--warning); }.safety-note span { color:var(--muted); }
 @media (max-width: 1100px) { .analytics-layout { grid-template-columns:1fr; }.signal-rail { position:static; }.heatmap-layout { grid-template-columns:1fr; } }
-@media (max-width: 760px) { .shell { grid-template-columns:1fr; }.sidebar { display:none; }.workspace { padding:18px 12px 32px; }.metrics-grid { grid-template-columns:1fr 1fr; }.topbar { align-items:flex-start; }.calendar-grid { grid-template-columns:repeat(4,1fr); } }
+@media (max-width: 760px) { .shell { grid-template-columns:minmax(0,1fr); }.sidebar { position:sticky; top:0; z-index:5; height:auto; flex-direction:row; align-items:center; gap:8px; padding:8px 12px; border-right:0; border-bottom:1px solid var(--line); }.brand { padding:0; }.brand span:not(.brand-mark), .brand small, .sidebar-footer { display:none; }nav { display:flex; gap:4px; overflow-x:auto; min-width:0; scrollbar-width:none; }.nav-item { flex:none; padding:8px 10px; white-space:nowrap; }.nav-item.active { box-shadow: inset 0 -2px 0 var(--accent); }.workspace { padding:18px 12px 32px; }.metrics-grid { grid-template-columns:1fr 1fr; }.topbar { align-items:flex-start; }.calendar-grid { grid-template-columns:repeat(4,1fr); } }
 @media (max-width: 480px) { .metrics-grid { grid-template-columns:1fr; }.top-actions .ghost-button { display:none; } }
 
 /* Step 11 — trading terminal */
@@ -178,3 +178,12 @@ h1 { font-size:24px; margin:5px 0 0; letter-spacing:-.035em; }
 @media (max-width: 1180px) { .trading-grid { grid-template-columns:1fr; }.trading-rail { position:static; grid-template-columns:repeat(3,minmax(0,1fr)); }.catalog-grid { grid-template-columns:repeat(2,1fr); }.lesson-grid { grid-template-columns:repeat(2,1fr); } }
 @media (max-width: 760px) { .market-header { grid-template-columns:1fr auto; }.chart-toolbar { grid-column:1 / -1; justify-self:start; }.trading-rail { grid-template-columns:1fr; }.position-row { min-width:610px; }.news-item { grid-template-columns:1fr auto; }.sentiment { display:none; }.builder-canvas { justify-content:flex-start; }.lesson-grid { grid-template-columns:1fr; }.academy-hero h2 { font-size:23px; } }
 @media (max-width: 480px) { .terminal-status { gap:9px; }.market-chart-panel { min-height:430px; }.candle-svg { height:320px; }.chart-foot { display:none; }.catalog-grid { grid-template-columns:1fr; }.builder-controls { flex-wrap:wrap; } }
+.zoo-controls { display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
+.zoo-controls select { background:var(--panel, #0b0f15); color:inherit; border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12px; }
+.zoo-panel { overflow-x:auto; }
+.zoo-table { width:100%; border-collapse:collapse; font-size:12px; }
+.zoo-table th { text-align:left; color:var(--muted); font-weight:600; padding:6px 8px; border-bottom:1px solid var(--line); }
+.zoo-table td { padding:6px 8px; border-bottom:1px solid rgba(255,255,255,.04); vertical-align:top; }
+.zoo-module { font-family:ui-monospace, monospace; color:var(--muted); word-break:break-all; }
+.zoo-status.implemented { color:var(--accent); font-weight:700; }
+.zoo-status.planned { color:var(--muted); }

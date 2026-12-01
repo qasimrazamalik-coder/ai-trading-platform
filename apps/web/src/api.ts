@@ -1,5 +1,10 @@
 import { fallbackTerminalState } from "./demo.js";
-import type { PaperOrderCommand, PaperOrderResponse, TerminalState } from "./types.js";
+import type {
+  PaperOrderCommand,
+  PaperOrderResponse,
+  TerminalState,
+  ZooResponse
+} from "./types.js";
 
 const API_BASE = document.documentElement.dataset.apiBase ?? "http://127.0.0.1:8000";
 
@@ -49,4 +54,19 @@ export async function submitPaperOrder(
     throw new Error(`paper order rejected: ${message}`);
   }
   return (await response.json()) as PaperOrderResponse;
+}
+
+async function fetchZoo(url: string): Promise<ZooResponse | null> {
+  try {
+    const response = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!response.ok) return null;
+    return (await response.json()) as ZooResponse;
+  } catch {
+    return null;
+  }
+}
+
+/** Live API first; the static demo (GitHub Pages) ships a zoo.json snapshot instead. */
+export async function loadZoo(): Promise<ZooResponse | null> {
+  return (await fetchZoo(`${API_BASE}/zoo`)) ?? (await fetchZoo("./zoo.json"));
 }

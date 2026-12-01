@@ -13,6 +13,18 @@ def test_health_endpoint_is_safe_by_default() -> None:
     assert payload["live_trading_enabled"] is False
 
 
+def test_model_zoo_endpoint_lists_implemented_and_planned() -> None:
+    with TestClient(app) as client:
+        response = client.get("/zoo")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == len(payload["entries"])
+    assert payload["implemented"] + payload["planned"] == payload["total"]
+    keys = {entry["key"] for entry in payload["entries"]}
+    assert {"kalman", "adwin", "tft", "ppo", "dex_execution"} <= keys
+
+
 def test_market_data_capabilities_endpoint() -> None:
     with TestClient(app) as client:
         response = client.get("/market-data/capabilities")
@@ -110,6 +122,7 @@ def test_analytics_capabilities() -> None:
 
 def test_execution_capabilities() -> None:
     from fastapi.testclient import TestClient
+
     from quant_os_api.main import app
 
     client = TestClient(app)
@@ -122,6 +135,7 @@ def test_execution_capabilities() -> None:
 
 def test_intelligence_capabilities() -> None:
     from fastapi.testclient import TestClient
+
     from quant_os_api.main import app
 
     client = TestClient(app)
@@ -133,6 +147,7 @@ def test_intelligence_capabilities() -> None:
 
 def test_terminal_demo_is_explicitly_synthetic_and_live_off() -> None:
     from fastapi.testclient import TestClient
+
     from quant_os_api.main import app
 
     client = TestClient(app)
@@ -146,12 +161,14 @@ def test_terminal_demo_is_explicitly_synthetic_and_live_off() -> None:
     assert data["bids"] and data["asks"]
 
 
-def test_demo_market_websocket_stream() -> None:
+def test_demo_market_websocket_stream(token: str, ws_url: str) -> None:
     from fastapi.testclient import TestClient
+
     from quant_os_api.main import app
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/demo/market") as socket:
+    with client.websocket_connect(ws_url) as socket:
+        socket.send_json({"type": "auth", "token": token})
         payload = socket.receive_json()
         assert payload["type"] == "candle"
         assert payload["synthetic"] is True

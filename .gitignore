@@ -19,3 +19,9 @@ build/
 catboost_info/
 node_modules/
 .next/
+
+# Runtime output (paper state, market data, reports); examples/ stays tracked
+/data/
+/reports/
+/state/
+apps/web/zoo.json

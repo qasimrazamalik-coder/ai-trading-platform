@@ -103,3 +103,21 @@ export interface PaperOrderResponse {
   readonly filled_quantity: string;
   readonly average_fill_price: string | null;
 }
+
+export interface ZooEntry {
+  readonly key: string;
+  readonly name: string;
+  readonly family: string;
+  readonly status: "implemented" | "planned";
+  readonly module: string | null;
+  readonly phase: number;
+  readonly inspired_by: string;
+}
+
+export interface ZooResponse {
+  readonly total: number;
+  readonly implemented: number;
+  readonly planned: number;
+  readonly families: Readonly<Record<string, number>>;
+  readonly entries: readonly ZooEntry[];
+}

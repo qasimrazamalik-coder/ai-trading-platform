@@ -1,6 +1,7 @@
-import { loadHealth, loadTerminalState, submitPaperOrder } from "./api.js";
+import { loadHealth, loadTerminalState, loadZoo, submitPaperOrder, type LoadResult } from "./api.js";
 import {
   calendar,
+  fallbackTerminalState,
   correlationHeatmap,
   equityCurve,
   metricCards,
@@ -13,7 +14,8 @@ import type {
   MetricCardData,
   TerminalCandle,
   TerminalNews,
-  TerminalState
+  TerminalState,
+  ZooResponse
 } from "./types.js";
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -25,6 +27,13 @@ function element<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+let current: LoadResult<TerminalState> = { data: fallbackTerminalState, source: "offline-demo" };
+
+/** A plain decimal string above zero: the API rejects floats, exponents and NaN. */
+function positiveDecimal(raw: string): boolean {
+  return /^\d+(\.\d+)?$/.test(raw) && Number(raw) > 0;
 }
 
 function money(value: number): string {
@@ -134,15 +143,16 @@ function candleSvg(candles: readonly TerminalCandle[]): SVGSVGElement {
   const height = 390;
   const priceHeight = 300;
   const pad = 16;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("class", "candle-svg");
+  if (candles.length === 0) return svg;
   const prices = candles.flatMap((candle) => [candle.high, candle.low]);
   const min = Math.min(...prices);
   const max = Math.max(...prices);
   const span = Math.max(max - min, 1);
   const maxVolume = Math.max(...candles.map((candle) => candle.volume), 1);
   const xStep = (width - pad * 2) / candles.length;
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("class", "candle-svg");
 
   for (let row = 0; row < 5; row += 1) {
     const y = pad + (row / 4) * (priceHeight - pad * 2);
@@ -212,9 +222,16 @@ function renderChart(state: TerminalState): HTMLElement {
   const panel = element("section", "panel market-chart-panel");
   const header = element("div", "market-header");
   const identity = element("div", "symbol-block");
-  identity.innerHTML = `<span class="symbol">${state.symbol}</span><span class="venue">${state.venue} · ${state.timeframe}</span>`;
+  identity.append(
+    element("span", "symbol", state.symbol),
+    element("span", "venue", `${state.venue} · ${state.timeframe}`)
+  );
   const price = element("div", "live-price");
-  price.innerHTML = `<strong>${money(state.last_price)}</strong><span class="positive">+${state.change_pct.toFixed(2)}%</span>`;
+  const up = state.change_pct >= 0;
+  price.append(
+    element("strong", undefined, money(state.last_price)),
+    element("span", up ? "positive" : "negative", `${up ? "+" : ""}${state.change_pct.toFixed(2)}%`)
+  );
   const toolbar = element("div", "chart-toolbar");
   ["1m", "5m", "15m", "1h", "4h", "1D"].forEach((tf) => {
     const button = element("button", tf === state.timeframe ? "time-button active" : "time-button", tf);
@@ -223,7 +240,10 @@ function renderChart(state: TerminalState): HTMLElement {
   header.append(identity, price, toolbar);
   panel.append(header, candleSvg(state.candles));
   const footer = element("div", "chart-foot");
-  footer.innerHTML = `<span>OHLCV · Synthetic verification stream</span><span>Last ${state.candles.length} bars</span>`;
+  footer.append(
+    element("span", undefined, state.synthetic ? "OHLCV · Synthetic verification stream" : "OHLCV"),
+    element("span", undefined, `Last ${state.candles.length} bars`)
+  );
   panel.append(footer);
   return panel;
 }
@@ -237,7 +257,15 @@ function renderPositions(state: TerminalState): HTMLElement {
   table.innerHTML = `<div class="position-row table-head"><span>Symbol</span><span>Side</span><span>Qty</span><span>Entry</span><span>Mark</span><span>P&L</span></div>`;
   state.positions.forEach((position) => {
     const row = element("div", "position-row");
-    row.innerHTML = `<strong>${position.symbol}</strong><span>${position.side}</span><span>${position.quantity}</span><span>${money(position.entry)}</span><span>${money(position.mark)}</span><strong class="${position.pnl >= 0 ? "positive" : "negative"}">${position.pnl >= 0 ? "+" : ""}$${money(position.pnl)}</strong>`;
+    const gain = position.pnl >= 0;
+    row.append(
+      element("strong", undefined, position.symbol),
+      element("span", undefined, position.side),
+      element("span", undefined, String(position.quantity)),
+      element("span", undefined, money(position.entry)),
+      element("span", undefined, money(position.mark)),
+      element("strong", gain ? "positive" : "negative", `${gain ? "+" : "-"}$${money(Math.abs(position.pnl))}`)
+    );
     table.append(row);
   });
   panel.append(table);
@@ -281,7 +309,7 @@ function renderQuickOrder(state: TerminalState, source: string): HTMLElement {
     <label>Quantity<input class="order-quantity" value="0.01" inputmode="decimal" aria-label="Quantity" /></label>
     <label class="order-price-row" hidden>Trigger / limit price<input class="order-price" value="${state.last_price.toFixed(2)}" inputmode="decimal" aria-label="Order price" /></label>
     <div class="risk-preview"><span>Execution</span><strong>Risk gate + paper broker</strong></div>
-    <div class="order-actions"><button class="buy-button">Buy / Long</button><button class="sell-button">Sell / Short</button></div>
+    <div class="order-actions"><button class="buy-button">Buy</button><button class="sell-button" title="Sells only what you hold: short selling is blocked">Sell</button></div>
     <p class="order-status fineprint">${source === "api" ? "Ready for paper execution." : "Backend required for paper execution."}</p>
   `;
 
@@ -310,12 +338,12 @@ function renderQuickOrder(state: TerminalState, source: string): HTMLElement {
       return;
     }
     const quantity = quantityInput.value.trim();
-    if (!quantity || Number(quantity) <= 0) {
+    if (!positiveDecimal(quantity)) {
       status.textContent = "Enter a positive quantity.";
       return;
     }
     const price = priceInput.value.trim();
-    if (orderType !== "market" && (!price || Number(price) <= 0)) {
+    if (orderType !== "market" && !positiveDecimal(price)) {
       status.textContent = "Enter a positive trigger / limit price.";
       return;
     }
@@ -339,6 +367,7 @@ function renderQuickOrder(state: TerminalState, source: string): HTMLElement {
         ? `${response.status.toUpperCase()} @ ${response.average_fill_price}`
         : response.status.toUpperCase();
       const refreshed = await loadTerminalState();
+      current = refreshed;
       setView(
         "Trading Command Center",
         "Paper terminal",
@@ -360,12 +389,14 @@ function renderQuickOrder(state: TerminalState, source: string): HTMLElement {
 function renderTerminal(state: TerminalState, source: string): HTMLElement {
   const root = element("div", "terminal-view");
   const status = element("div", "terminal-status");
-  status.innerHTML = `
-    <span><i class="status-dot"></i>${source === "api" ? "Backend connected" : "Offline fallback"}</span>
-    <span>${state.registered_strategies} strategies</span>
-    <span>Risk ${state.risk_status}</span>
-    <span class="paper-lock">LIVE ${state.live_trading_enabled ? "ON" : "LOCKED"}</span>
-  `;
+  const connection = element("span", undefined, source === "api" ? "Backend connected" : "Offline fallback");
+  connection.prepend(element("i", "status-dot"));
+  status.append(
+    connection,
+    element("span", undefined, `${state.registered_strategies} strategies`),
+    element("span", undefined, `Risk ${state.risk_status}`),
+    element("span", "paper-lock", `LIVE ${state.live_trading_enabled ? "ON" : "LOCKED"}`)
+  );
   const grid = element("div", "trading-grid");
   const main = element("main", "trading-main");
   main.append(renderChart(state), renderPositions(state), renderNews(state));
@@ -383,7 +414,7 @@ function renderSystemCard(state: TerminalState): HTMLElement {
     <div class="system-row"><span>Mode</span><strong>Paper</strong></div>
     <div class="system-row"><span>Risk gate</span><strong class="positive">Active</strong></div>
     <div class="system-row"><span>Reconciliation</span><strong class="positive">Ready</strong></div>
-    <div class="system-row"><span>Live execution</span><strong class="negative">${state.live_trading_enabled ? "Enabled" : "Locked"}</strong></div>
+    <div class="system-row"><span>Live execution</span><strong class="${state.live_trading_enabled ? "negative" : "positive"}">${state.live_trading_enabled ? "Enabled" : "Locked"}</strong></div>
   `;
   return panel;
 }
@@ -470,6 +501,74 @@ function renderAcademy(): HTMLElement {
   return root;
 }
 
+function renderZooTable(zoo: ZooResponse, family: string, status: string): HTMLElement {
+  const table = element("table", "zoo-table");
+  const head = element("tr");
+  ["Technique", "Family", "Status", "Where / phase", "Idea from"].forEach((label) =>
+    head.append(element("th", undefined, label))
+  );
+  table.append(head);
+  zoo.entries
+    .filter((entry) => (family === "all" || entry.family === family) && (status === "all" || entry.status === status))
+    .forEach((entry) => {
+      const row = element("tr");
+      const where = entry.module ?? `planned · phase ${entry.phase}`;
+      row.append(
+        element("td", undefined, entry.name),
+        element("td", undefined, entry.family.replaceAll("_", " ")),
+        element("td", `zoo-status ${entry.status}`, entry.status),
+        element("td", "zoo-module", where),
+        element("td", undefined, entry.inspired_by || "—")
+      );
+      table.append(row);
+    });
+  return table;
+}
+
+function renderModelZoo(zoo: ZooResponse | null): HTMLElement {
+  const root = element("section", "panel zoo-panel");
+  if (!zoo) {
+    root.append(
+      element("h2", undefined, "Model zoo"),
+      element("p", "panel-subtitle", "The API is offline. Start it with `uvicorn quant_os_api.main:app` to list every technique.")
+    );
+    return root;
+  }
+  const header = element("div", "panel-header");
+  const titles = element("div");
+  titles.append(
+    element("h2", undefined, "Model zoo"),
+    element("span", "panel-subtitle", "Every technique enters as a challenger and must beat the champion out of sample.")
+  );
+  header.append(titles, element("span", "status-pill", `${zoo.implemented} built · ${zoo.planned} planned`));
+  const controls = element("div", "zoo-controls");
+  const familySelect = element("select");
+  familySelect.setAttribute("aria-label", "Filter by family");
+  ["all", ...Object.keys(zoo.families)].forEach((name) => {
+    const option = element("option", undefined, name === "all" ? "All families" : name.replaceAll("_", " "));
+    option.value = name;
+    familySelect.append(option);
+  });
+  const statusSelect = element("select");
+  statusSelect.setAttribute("aria-label", "Filter by status");
+  ["all", "implemented", "planned"].forEach((name) => {
+    const option = element("option", undefined, name === "all" ? "All statuses" : name);
+    option.value = name;
+    statusSelect.append(option);
+  });
+  controls.append(familySelect, statusSelect);
+  let table = renderZooTable(zoo, "all", "all");
+  const refresh = (): void => {
+    const next = renderZooTable(zoo, familySelect.value, statusSelect.value);
+    table.replaceWith(next);
+    table = next;
+  };
+  familySelect.addEventListener("change", refresh);
+  statusSelect.addEventListener("change", refresh);
+  root.append(header, controls, table);
+  return root;
+}
+
 function setView(title: string, eyebrow: string, content: HTMLElement): void {
   const root = document.querySelector<HTMLElement>("#app");
   const heading = document.querySelector<HTMLElement>("#page-title");
@@ -480,30 +579,37 @@ function setView(title: string, eyebrow: string, content: HTMLElement): void {
   root.replaceChildren(content);
 }
 
-function bindNavigation(state: TerminalState, source: string): void {
+function bindNavigation(): void {
   document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((button) => {
     button.addEventListener("click", () => {
       document.querySelectorAll(".nav-item").forEach((item) => item.classList.remove("active"));
       button.classList.add("active");
       const view = button.dataset.view;
-      if (view === "terminal") setView("Trading Command Center", "Paper terminal", renderTerminal(state, source));
+      if (view === "terminal") {
+        setView("Trading Command Center", "Paper terminal", renderTerminal(current.data, current.source));
+      }
       else if (view === "analytics") setView("Research Command Center", "Analytics terminal", renderAnalytics());
       else if (view === "strategies") setView("Strategy Laboratory", "Build · test · falsify", renderStrategyLab());
       else if (view === "academy") setView("Academy", "Interactive learning", renderAcademy());
+      else if (view === "models") {
+        void loadZoo().then((zoo) => setView("Model Zoo", "Quant · ML · DL · RL", renderModelZoo(zoo)));
+      }
       else setView("Research Command Center", "Analytics terminal", renderAnalytics());
     });
   });
 }
 
 async function boot(): Promise<void> {
-  const [{ data: state, source }, healthy] = await Promise.all([loadTerminalState(), loadHealth()]);
+  const [loaded, healthy] = await Promise.all([loadTerminalState(), loadHealth()]);
+  current = loaded;
+  const { data: state, source } = loaded;
   const sourceBadge = document.querySelector<HTMLElement>("#source-badge");
   if (sourceBadge) {
     sourceBadge.textContent = source === "api" && healthy ? "API · PAPER DEMO" : "OFFLINE DEMO";
     sourceBadge.classList.toggle("offline", source !== "api" || !healthy);
   }
   setView("Trading Command Center", "Paper terminal", renderTerminal(state, source));
-  bindNavigation(state, source);
+  bindNavigation();
 }
 
 void boot();
