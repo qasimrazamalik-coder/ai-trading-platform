@@ -62,6 +62,8 @@ def _plan(key: str, name: str, family: str, phase: int, inspired_by: str = "") -
 
 
 _A = "quant_os_core.advanced."
+_DZ = "quant_os_core.forecasting.deep_zoo."
+_RL = "quant_os_core.rl."
 
 CATALOG: tuple[ZooEntry, ...] = (
     # Statistics and simulation
@@ -155,24 +157,41 @@ CATALOG: tuple[ZooEntry, ...] = (
         "deep_forecasting",
         "quant_os_core.ml.deep",
     ),
-    _plan("nhits", "N-HiTS", "deep_forecasting", 3, "Challu et al. 2023"),
-    _plan("tft", "Temporal Fusion Transformer", "deep_forecasting", 3, "Lim et al. 2021"),
-    _plan("timesnet", "TimesNet", "deep_forecasting", 3, "Wu et al. 2023"),
-    _plan("timemixer", "TimeMixer", "deep_forecasting", 3, "Wang et al. 2024"),
-    _plan("deepar", "DeepAR", "deep_forecasting", 3, "Salinas et al. 2020"),
-    _plan("cnn_1d_2d_3d", "1D / 2D / 3D CNNs", "deep_forecasting", 3),
-    _plan("deeplob", "DeepLOB", "microstructure", 5, "Zhang, Zohren & Roberts 2019"),
-    _plan("kan", "Kolmogorov-Arnold networks", "deep_forecasting", 3, "Liu et al. 2024"),
-    _plan("moe", "Mixture of experts", "deep_forecasting", 3),
-    _plan("bnn", "Bayesian neural networks (MC dropout)", "deep_forecasting", 3),
-    _plan("neural_ode", "Neural ODEs", "deep_forecasting", 3, "Chen et al. 2018"),
-    _plan("diffusion", "Diffusion forecasters", "deep_forecasting", 3),
-    _plan("gnn_gat", "GNN / GAT across assets", "deep_forecasting", 3),
-    _plan("multi_task", "Multi-task learning", "deep_forecasting", 3),
-    _plan("self_supervised", "Self-supervised pretraining", "deep_forecasting", 3),
-    _plan("transfer_continual", "Transfer and continual learning", "online_learning", 3),
-    _plan("hypernetworks", "Hypernetworks", "optimisation", 4),
-    _plan("nas", "Neural architecture search", "optimisation", 4),
+    _done("nhits", "N-HiTS", "deep_forecasting", _DZ + "mlp", "Challu et al. 2023"),
+    _done(
+        "tft",
+        "Temporal Fusion Transformer",
+        "deep_forecasting",
+        _DZ + "attention",
+        "Lim et al. 2021",
+    ),
+    _done("timesnet", "TimesNet", "deep_forecasting", _DZ + "attention", "Wu et al. 2023"),
+    _done("timemixer", "TimeMixer", "deep_forecasting", _DZ + "attention", "Wang et al. 2024"),
+    _done("deepar", "DeepAR", "deep_forecasting", _DZ + "probabilistic", "Salinas et al. 2020"),
+    _done("cnn_1d_2d_3d", "1D / 2D / 3D CNNs", "deep_forecasting", _DZ + "structured"),
+    _done(
+        "deeplob", "DeepLOB", "microstructure", _DZ + "structured", "Zhang, Zohren & Roberts 2019"
+    ),
+    _done("kan", "Kolmogorov-Arnold networks", "deep_forecasting", _DZ + "mlp", "Liu et al. 2024"),
+    _done("moe", "Mixture of experts", "deep_forecasting", _DZ + "mlp"),
+    _done(
+        "bnn",
+        "Bayesian neural networks (Bayes-by-backprop, MC dropout)",
+        "deep_forecasting",
+        _DZ + "probabilistic",
+    ),
+    _done(
+        "neural_ode", "Neural ODEs", "deep_forecasting", _DZ + "probabilistic", "Chen et al. 2018"
+    ),
+    _done("diffusion", "Diffusion forecasters", "deep_forecasting", _DZ + "probabilistic"),
+    _done("gnn_gat", "GNN / GAT across assets", "deep_forecasting", _DZ + "structured"),
+    _done("multi_task", "Multi-task learning", "deep_forecasting", _DZ + "mlp"),
+    _done("self_supervised", "Self-supervised pretraining", "deep_forecasting", _DZ + "learning"),
+    _done(
+        "transfer_continual", "Transfer and continual learning", "online_learning", _DZ + "learning"
+    ),
+    _done("hypernetworks", "Hypernetworks", "optimisation", _RL + "hyper"),
+    _done("nas", "Neural architecture search", "optimisation", _RL + "nas"),
     # Foundation models
     _done(
         "foundation_adapters",
@@ -201,15 +220,28 @@ CATALOG: tuple[ZooEntry, ...] = (
         "online_learning",
         _A + "online",
     ),
-    _plan("neuroevolution", "Neuro-evolution", "optimisation", 4),
+    _done("neuroevolution", "Neuro-evolution", "optimisation", _RL + "evolution"),
     # Reinforcement learning
-    _plan("ppo", "PPO", "reinforcement_learning", 4, "FinRL"),
-    _plan("sac", "SAC", "reinforcement_learning", 4, "FinRL"),
-    _plan("td3", "TD3", "reinforcement_learning", 4, "FinRL"),
-    _plan("constrained_rl", "Constrained RL (Lagrangian risk)", "reinforcement_learning", 4),
-    _plan("model_based_rl", "Model-based RL", "reinforcement_learning", 4),
-    _plan("multi_agent_rl", "Multi-agent RL", "reinforcement_learning", 4),
-    _plan("distributed_rl", "Distributed RL", "reinforcement_learning", 4),
+    _done(
+        "portfolio_env",
+        "Portfolio RL environment (gym-style)",
+        "reinforcement_learning",
+        _RL + "env",
+    ),
+    _done("ppo", "PPO", "reinforcement_learning", _RL + "ppo", "FinRL"),
+    _done("sac", "SAC", "reinforcement_learning", _RL + "off_policy", "FinRL"),
+    _done("td3", "TD3", "reinforcement_learning", _RL + "off_policy", "FinRL"),
+    _done(
+        "constrained_rl", "Constrained RL (Lagrangian risk)", "reinforcement_learning", _RL + "ppo"
+    ),
+    _done("model_based_rl", "Model-based RL", "reinforcement_learning", _RL + "model_based"),
+    _done("multi_agent_rl", "Multi-agent RL", "reinforcement_learning", _RL + "multi_agent"),
+    _done(
+        "distributed_rl",
+        "Distributed RL (synchronous data-parallel rollouts)",
+        "reinforcement_learning",
+        _RL + "ppo",
+    ),
     # Alpha discovery
     _done(
         "formulaic_alphas",

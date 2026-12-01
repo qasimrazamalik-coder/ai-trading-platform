@@ -60,6 +60,38 @@
 
 ### Added
 
+- Reinforcement learning, roadmap phase 4 (`quant_os_core.rl`, PyTorch extra for agents):
+  - `env`: gym-style `PortfolioEnv` over historical returns (long-only softmax weights by
+    default; shorts and up to 4x gross only with `allow_short`), proportional costs, log-return
+    or differential-Sharpe reward, drawdown-increase constraint cost; `rollout`.
+  - `ppo`: PPO with GAE and synchronous data-parallel rollouts over several envs, and
+    PPO-Lagrangian constrained RL with a cost critic and dual ascent on a drawdown budget.
+  - `off_policy`: replay buffer, SAC (tanh-squashed, twin critics, auto entropy), TD3.
+  - `model_based`: PETS-style probabilistic dynamics ensemble and a CEM model-predictive
+    planner with risk aversion and turnover cost.
+  - `multi_agent`: a Kyle-style permanent-impact market for several agents, independent
+    Q-learners and a crowding/herding report.
+  - `evolution`, `nas`, `hyper`: OpenAI-ES and genetic neuro-evolution of policy weights,
+    regularised-evolution and random-search architecture search on validation data only,
+    and a context-conditioned hypernetwork forecaster.
+  Agents learn target weights in a research simulator only; a learned policy can trade only
+  by becoming a `TradePlan` and passing the full entry pipeline.
+- Deep forecasting zoo, roadmap phase 3 (`quant_os_core.forecasting.deep_zoo`, PyTorch extra):
+  - `attention`: Temporal Fusion Transformer (variable selection, interpretable attention,
+    quantiles), TimesNet, TimeMixer.
+  - `mlp`: N-HiTS, KAN (Gaussian-RBF "FastKAN"), noisy top-k mixture of experts with a
+    load-balancing loss, multi-task forecaster with uncertainty-weighted losses.
+  - `probabilistic`: DeepAR (Gaussian or Student-t), Bayes-by-backprop and MC-dropout
+    networks, a conditional diffusion forecaster, an ODE-RNN neural ODE (RK4).
+  - `structured`: causal 1-D CNN, Gramian-angular-field 2-D CNN, GCN/GAT asset-graph
+    forecaster with optional learned adjacency, 3-D CNN over asset panels, DeepLOB with
+    mid-price labels.
+  - `learning`: masked-reconstruction and contrastive self-supervised pretraining, frozen or
+    partial fine-tuning, elastic weight consolidation, reservoir replay, continual training
+    with a backward-transfer matrix.
+  - `registry`: `zoo_specs()` lists the 14 single-series models as `ModelSpec`s for the
+    existing walk-forward comparison against naive, AR, EWMA and GARCH baselines;
+    `train_nll` fits probabilistic models on their own likelihood.
 - Automated alpha discovery, roadmap phase 2 (`quant_os_core.advanced`):
   - `alpha`: backward-looking formulaic operators (Qlib/101-Alphas style, reimplemented),
     `alpha158_lite` features, cross-sectional IC/RankIC, IC summary, turnover, quantile spread.

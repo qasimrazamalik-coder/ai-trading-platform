@@ -90,6 +90,6 @@ ignore_missing_imports = true
 
 # nn.Module is Any when torch is absent, and Module.__call__ returns Any when it is present.
 [[tool.mypy.overrides]]
-module = ["quant_os_core.ml.deep"]
+module = ["quant_os_core.ml.deep", "quant_os_core.forecasting.deep_zoo.*", "quant_os_core.rl.*"]
 disallow_subclassing_any = false
 warn_return_any = false
