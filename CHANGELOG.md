@@ -4,6 +4,21 @@
 
 ### Added
 
+- Automated alpha discovery, roadmap phase 2 (`quant_os_core.advanced`):
+  - `alpha`: backward-looking formulaic operators (Qlib/101-Alphas style, reimplemented),
+    `alpha158_lite` features, cross-sectional IC/RankIC, IC summary, turnover, quantile spread.
+  - `symbolic`: genetic-programming symbolic regression with protected operators, parsimony
+    pressure and a hall of fame.
+  - `stacking`: purged expanding-window folds, stacking (NNLS or ridge meta) and blending.
+  - `conformal`: split conformal, adaptive conformal inference for time series, CQR.
+  - `online`: recursive least squares, Hedge and Fixed Share expert weighting, uncertainty
+    sampling for active learning.
+  - `discovery.discover_alphas`: train / validation / sealed holdout split with label gaps,
+    next-bar labels by default (`execution_lag=1`), IC t-stats on non-overlapping label
+    windows, formulaic plus symbolic candidates, Bonferroni t-stat bar, rank-based
+    near-duplicate removal, a one-shot holdout that must clear its own t-stat (`holdout_z`),
+    and registration of confirmed alphas as `proposed` hypotheses in the research desk
+    ledger (the breaker and champion/challenger gate still decide). It proposes research only.
 - Advanced quant toolkit, roadmap phase 1 (`quant_os_core.advanced`): FFT cycles and
   band-pass, Haar/db2 wavelets with denoising, Kalman local-level and dynamic hedge ratio,
   particle filter for stochastic volatility, ADWIN and Page-Hinkley drift detectors, Gaussian
