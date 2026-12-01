@@ -1,4 +1,5 @@
 import { fallbackTerminalState } from "./demo.js";
+import { pickResult, type LabGrid, type LabParams, type LabResult } from "./lab-core.js";
 import type {
   PaperOrderCommand,
   PaperOrderResponse,
@@ -7,6 +8,9 @@ import type {
 } from "./types.js";
 
 const API_BASE = document.documentElement.dataset.apiBase ?? "http://127.0.0.1:8000";
+/** The terminal calls the engine API only when the page opts in with data-api="on";
+ * otherwise (static demo, GitHub Pages) it stays offline and makes no network errors. */
+export const API_ENABLED = document.documentElement.dataset.api === "on";
 
 export interface LoadResult<T> {
   readonly data: T;
@@ -14,6 +18,7 @@ export interface LoadResult<T> {
 }
 
 export async function loadTerminalState(): Promise<LoadResult<TerminalState>> {
+  if (!API_ENABLED) return { data: fallbackTerminalState, source: "offline-demo" };
   try {
     const response = await fetch(`${API_BASE}/terminal/demo-state`, {
       headers: { Accept: "application/json" }
@@ -27,6 +32,7 @@ export async function loadTerminalState(): Promise<LoadResult<TerminalState>> {
 }
 
 export async function loadHealth(): Promise<boolean> {
+  if (!API_ENABLED) return false;
   try {
     const response = await fetch(`${API_BASE}/health`, { headers: { Accept: "application/json" } });
     if (!response.ok) return false;
@@ -68,5 +74,41 @@ async function fetchZoo(url: string): Promise<ZooResponse | null> {
 
 /** Live API first; the static demo (GitHub Pages) ships a zoo.json snapshot instead. */
 export async function loadZoo(): Promise<ZooResponse | null> {
-  return (await fetchZoo(`${API_BASE}/zoo`)) ?? (await fetchZoo("./zoo.json"));
+  const live = API_ENABLED ? await fetchZoo(`${API_BASE}/zoo`) : null;
+  return live ?? (await fetchZoo("./zoo.json"));
+}
+
+export interface LabData {
+  readonly grid: LabGrid;
+  readonly source: (params: LabParams) => Promise<LabResult>;
+  readonly live: boolean;
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T | null> {
+  try {
+    const response = await fetch(url, { headers: { Accept: "application/json" }, ...init });
+    if (!response.ok) return null;
+    return (await response.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Precomputed grid always; the live engine too when the API answers. */
+export async function loadLab(): Promise<LabData | null> {
+  const grid = await fetchJson<LabGrid>("./lab.json");
+  if (!grid) return null;
+  const probe = API_ENABLED ? await fetchJson<unknown>(`${API_BASE}/lab/scenarios`) : null;
+  if (!probe) {
+    return { grid, live: false, source: async (params) => pickResult(grid, params) };
+  }
+  const source = async (params: LabParams): Promise<LabResult> => {
+    const result = await fetchJson<LabResult>(`${API_BASE}/lab/run`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(params)
+    });
+    return result ?? pickResult(grid, params);
+  };
+  return { grid, live: true, source };
 }

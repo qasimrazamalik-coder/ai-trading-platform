@@ -33,4 +33,24 @@ jobs:
       - run: pip-audit
       - run: npm install --prefix apps/web --ignore-scripts
       - run: npm --prefix apps/web run check
+      - run: npm --prefix apps/web test
       - run: npm --prefix apps/web run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e .
+      - run: python scripts/export_zoo.py apps/web/zoo.json
+      - run: python scripts/export_lab.py apps/web/lab.json
+      - run: npm install --prefix apps/web --ignore-scripts
+      - run: npm --prefix apps/web run build
+      - run: npx --prefix apps/web playwright install --with-deps chromium
+      - run: npm --prefix apps/web run test:e2e
