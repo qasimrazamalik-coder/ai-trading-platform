@@ -4,6 +4,19 @@
 
 ### Added
 
+- Data, MCP and API access, roadmap phase 6:
+  - `market_data.onchain`: read-only EVM JSON-RPC client with a method allowlist (write
+    methods such as `eth_sendRawTransaction` raise before any I/O; the RPC URL comes from
+    `QUANT_OS_EVM_RPC_URL` and is redacted from errors), hand-written Keccak and ABI helpers,
+    and ERC-20, Uniswap v2 and v3 readers that build `execution.amm` pools plus a gas model.
+    It never signs, sends or holds keys (GUARDRAILS 16, 17b, 18).
+  - `market_data.macro`: FRED (`QUANT_OS_FRED_API_KEY`), World Bank and CoinGecko spot
+    adapters, a publication-lag as-of join that never uses macro data before it was
+    published, and a yield-curve regime label.
+  - `mcp_research_tools`: six read-only MCP tools (`zoo_catalog`, `dex_quote_v2`,
+    `monte_carlo_drawdown`, `conformal_interval`, `drift_check`, `compare_allocators`).
+    Pure calculations on size-capped arguments; no state, secrets, network or orders.
+  - Zoo catalog gains a `data` family.
 - Microstructure and execution, roadmap phase 5:
   - `execution.lob`: L2 order book (`Decimal`), microprice, imbalance, order-flow imbalance,
     DeepLOB features, market orders that walk the book with partial fills and a slippage stop,

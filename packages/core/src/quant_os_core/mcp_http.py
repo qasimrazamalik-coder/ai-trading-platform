@@ -77,7 +77,7 @@ def make_handler(server: QuantOsMcp, token: str) -> type[BaseHTTPRequestHandler]
                 return
             try:
                 message = json.loads(self.rfile.read(length))
-            except json.JSONDecodeError:
+            except ValueError:  # JSONDecodeError, or an integer too long to parse
                 self._send(400, server._error(None, -32700, "parse error"))
                 return
             if not isinstance(message, dict):

@@ -36,6 +36,7 @@ FAMILIES = (
     "execution",
     "portfolio",
     "validation",
+    "data",
 )
 
 
@@ -311,6 +312,25 @@ CATALOG: tuple[ZooEntry, ...] = (
         "Dynamic capital allocation",
         "portfolio",
         "quant_os_core.portfolio.allocation",
+    ),
+    # Data and tools
+    _done(
+        "onchain_data",
+        "Read-only EVM on-chain data (JSON-RPC, Uniswap pool readers)",
+        "data",
+        "quant_os_core.market_data.onchain",
+    ),
+    _done(
+        "macro_data",
+        "Macro and crypto data (FRED, World Bank, CoinGecko) with publication-lag joins",
+        "data",
+        "quant_os_core.market_data.macro",
+    ),
+    _done(
+        "mcp_research_tools",
+        "Read-only MCP research tools for AI assistants",
+        "data",
+        "quant_os_core.mcp_research_tools",
     ),
     # Validation
     _done(

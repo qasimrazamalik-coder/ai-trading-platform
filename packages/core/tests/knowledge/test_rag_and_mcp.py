@@ -104,6 +104,12 @@ def test_mcp_modern_discover_list_and_call(kb: KnowledgeBase) -> None:
         "drawdown_recovery",
         "currency_convert",
         "knowledge_ask",
+        "zoo_catalog",
+        "dex_quote_v2",
+        "monte_carlo_drawdown",
+        "conformal_interval",
+        "drift_check",
+        "compare_allocators",
     }
 
     def tool(name: str, **arguments: object) -> dict:  # type: ignore[type-arg]
