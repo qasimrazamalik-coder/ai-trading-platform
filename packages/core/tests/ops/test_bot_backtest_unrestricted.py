@@ -299,3 +299,35 @@ def test_symbol_without_a_contract_is_skipped_not_fatal(tmp_path: Path) -> None:
     config = _config("unrestricted", path)
     result = replay(config, {"BTC-PERP": _bars(BARS)}, Decimal("1000"))
     assert result.orders == 0 and result.final_equity == Decimal("1000")
+
+
+EXAMPLE = SEED.parents[1] / "examples" / "unrestricted_backtest.example.json"
+RUNBOOK = SEED.parents[1] / "docs" / "RUNBOOK.md"
+
+
+def test_example_unrestricted_config_runs_end_to_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The RUNBOOK's unrestricted backtest command works with the shipped example config.
+
+    Bars are written to tmp CSVs (no network); the real run on data/ohlc is in the fix-wave
+    report.
+    """
+
+    raw = json.loads(EXAMPLE.read_text("utf-8"))
+    assert raw["shariah_mode"] == "unrestricted"
+    assert [row["symbol"] for row in raw["universe"]] == ["BTC-PERP", "SPY"]
+    assert raw["contracts_path"] == "config/contracts.json"
+    raw["contracts_path"] = str(SEED)  # the test may run from any directory
+    config = tmp_path / "unrestricted.json"
+    config.write_text(json.dumps(raw), "utf-8")
+    data = tmp_path / "ohlc"
+    _write_csv(data / "BTC-USD.csv", _bars(BARS))  # BTC-PERP's data_symbol
+    _write_csv(data / "SPY.csv", _bars(BARS))
+    args = ["--config", str(config), "--cash", "1000", "--data", str(data)]
+    assert main([*args, "--out", str(tmp_path / "reports")]) == 0
+    captured = capsys.readouterr()
+    assert "left out" not in captured.err  # both universe symbols found their series
+    printed = json.loads(captured.out.splitlines()[0])
+    assert printed["shariah_mode"] == "unrestricted" and printed["destination"] == "backtest"
+    assert "examples/unrestricted_backtest.example.json" in RUNBOOK.read_text("utf-8")

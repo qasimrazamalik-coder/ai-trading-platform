@@ -154,11 +154,14 @@ Leverage: `unrestricted.max_leverage` defaults to 2.0 and cannot go above 4.0. T
 panel can only lower the config value (applies at the next start). Each position is capped
 at 20% of equity on notional, long or short.
 
-Run an unrestricted backtest (same command as other modes, with the config above):
+Run an unrestricted backtest with the example config (BTC-PERP and SPY; `paper_core.json`
+has no contract symbols, so it cannot be used here):
 
 ```bash
-python -m quant_os_core.ops.bot_backtest --config paper_core.json --cash 1000 --data data/ohlc
+python -m quant_os_core.ops.bot_backtest --config examples/unrestricted_backtest.example.json --cash 1000 --data data/ohlc
 ```
+
+It needs `data/ohlc/BTC-USD.csv` and `data/ohlc/SPY.csv` (or `--alpaca-days 900`).
 
 It replays on the simulated broker with funding, financing, borrow, roll and liquidation.
 The saved report adds `destination`, `unmodelled_costs`, `carry_total` and `forced_closes`,
