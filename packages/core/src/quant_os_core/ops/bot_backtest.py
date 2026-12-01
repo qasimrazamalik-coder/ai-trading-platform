@@ -99,6 +99,8 @@ class BacktestResult:
     unmodelled_costs: tuple[str, ...] = ()
     carry_total: Decimal | None = None  # unrestricted only: funding, financing, borrow, fees
     forced_closes: int | None = None  # unrestricted only: liquidations and expiry closes
+    fee_rate: Decimal = Decimal("0")  # per side, as charged in this run
+    slippage_bps: Decimal = Decimal("5")
 
     @property
     def years(self) -> float:
@@ -144,6 +146,8 @@ class BacktestResult:
             "destination": "backtest",
             "unmodelled_costs": self.unmodelled_costs,
             **carry,
+            "fee_rate": str(self.fee_rate),
+            "slippage_bps": str(self.slippage_bps),
             "cash": str(self.cash),
             "start": self.start.date().isoformat(),
             "end": self.end.date().isoformat(),
@@ -228,14 +232,20 @@ def replay(
     history: Mapping[str, Sequence[Bar]],
     cash: Decimal,
     *,
-    fee_rate: Decimal = Decimal("0"),
+    fee_rate: Decimal | None = None,
     slippage_bps: Decimal = Decimal("5"),
     start: datetime | None = None,
     end: datetime | None = None,
 ) -> BacktestResult:
-    """Run the bot over ``history`` (symbol -> daily bars, oldest first) from ``cash``."""
+    """Run the bot over ``history`` (symbol -> daily bars, oldest first) from ``cash``.
+
+    ``fee_rate`` (per side) defaults to 0 in halal and conventional mode (Alpaca stocks) and to
+    the paper simulator's ``SIM_FEE_RATE`` in unrestricted mode, so a backtest is not cheaper
+    than the paper book it stands for. An explicit value always wins.
+    """
 
     from quant_os_core.ops.run_paper import (
+        SIM_FEE_RATE,
         _require_unit_contracts,
         build_trader,
         shariah_mode,
@@ -263,6 +273,8 @@ def replay(
             if prior is None:
                 os.environ.pop(name, None)
     unrestricted = shariah_mode(dict(config)) == "unrestricted"
+    if fee_rate is None:
+        fee_rate = SIM_FEE_RATE if unrestricted else Decimal("0")
     broker: PaperBroker | SimDerivativesBroker
     if unrestricted:
         # In memory, same contract specs and leverage as the paper path; no state file, so
@@ -367,6 +379,8 @@ def replay(
         unmodelled_costs=UNMODELLED_COSTS if unrestricted else (),
         carry_total=carry_total,
         forced_closes=forced_closes,
+        fee_rate=fee_rate,
+        slippage_bps=slippage_bps,
     )
 
 
@@ -771,7 +785,10 @@ def main(argv: list[str] | None = None) -> int:
         help="score two saved labels as separate accounts at several splits (first --cash)",
     )
     parser.add_argument("--slippage-bps", default="5")
-    parser.add_argument("--fee-rate", default="0", help="per side; Alpaca stocks are 0")
+    parser.add_argument(
+        "--fee-rate",
+        help="per side; default 0 (Alpaca stocks), or the simulator's 0.0005 in unrestricted mode",
+    )
     args = parser.parse_args(argv)
     if args.blend:
         bench = load_history([args.benchmark], args.data).get(args.benchmark)
@@ -826,7 +843,7 @@ def main(argv: list[str] | None = None) -> int:
             config,
             history,
             Decimal(raw_cash),
-            fee_rate=Decimal(args.fee_rate),
+            fee_rate=None if args.fee_rate is None else Decimal(args.fee_rate),
             slippage_bps=Decimal(args.slippage_bps),
             start=(datetime.fromisoformat(args.start).replace(tzinfo=UTC) if args.start else None),
             end=datetime.fromisoformat(args.end).replace(tzinfo=UTC) if args.end else None,

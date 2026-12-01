@@ -205,6 +205,7 @@ def test_halal_backtest_unchanged() -> None:
     assert summary.pop("destination") == "backtest" and summary.pop("unmodelled_costs") == ()
     summary.pop("period_stats")  # added on main after the pin; not part of the pinned values
     summary.pop("yearly")
+    assert summary.pop("fee_rate") == "0.001" and summary.pop("slippage_bps") == "5"
     assert summary == {
         "blocked": {"protections": 12},
         "buy_and_hold": {"BTC/USD": "+662.7%"},
@@ -331,3 +332,30 @@ def test_example_unrestricted_config_runs_end_to_end(
     printed = json.loads(captured.out.splitlines()[0])
     assert printed["shariah_mode"] == "unrestricted" and printed["destination"] == "backtest"
     assert "examples/unrestricted_backtest.example.json" in RUNBOOK.read_text("utf-8")
+
+
+def test_unrestricted_backtest_fee_defaults_to_the_paper_sim_fee() -> None:
+    from quant_os_core.ops.run_paper import SIM_FEE_RATE
+
+    default = replay(_config("unrestricted"), {"BTC-PERP": _bars(BARS)}, Decimal("1000"))
+    assert default.summary()["fee_rate"] == str(SIM_FEE_RATE) == "0.0005"
+    assert default.summary()["slippage_bps"] == "5"
+    explicit = replay(
+        _config("unrestricted"), {"BTC-PERP": _bars(BARS)}, Decimal("1000"), fee_rate=Decimal(0)
+    )
+    assert explicit.summary()["fee_rate"] == "0"  # an explicit fee always wins
+
+
+def test_fee_and_slippage_are_in_every_mode_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    halal = replay(HALAL, {"BTC/USD": _bars(BARS)}, Decimal("1000"), slippage_bps=Decimal("7"))
+    assert halal.summary()["fee_rate"] == "0" and halal.summary()["slippage_bps"] == "7"
+    data = tmp_path / "ohlc"
+    _write_csv(data / "BTC-USD.csv", _bars(BARS))
+    config = tmp_path / "paper.json"
+    config.write_text(json.dumps({**_config("unrestricted"), "state": str(tmp_path / "s.db")}))
+    args = ["--config", str(config), "--cash", "1000", "--data", str(data)]
+    assert main([*args, "--out", str(tmp_path / "reports")]) == 0  # no --fee-rate given
+    printed = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert printed["fee_rate"] == "0.0005" and printed["slippage_bps"] == "5"
