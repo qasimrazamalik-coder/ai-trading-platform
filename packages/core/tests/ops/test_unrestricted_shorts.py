@@ -380,3 +380,36 @@ def test_short_trailing_stop_only_moves_down_and_entry_never_chases() -> None:
     sell = entry_order(_short_plan(), SPY, Decimal("5"), Decimal("100.1"), T0)
     assert sell is not None and sell.side is OrderSide.SELL and sell.limit_price == Decimal("100.1")
     assert entry_order(_short_plan(), SPY, Decimal("5"), Decimal("99.7"), T0) is None  # ran away
+
+
+def test_short_trade_profit_includes_its_borrow_carry(tmp_path: Path) -> None:
+    """Per-trade profit, win rate and mean trade count the carry the position paid."""
+
+    store, broker, trader = _unrestricted(tmp_path, _spec(borrow="0.10"), plans=[_short_plan()])
+    _step(trader, broker, _bar(T0, "100.5", "99.5", "100"))
+    [stored] = store.open_positions()
+    quantity = stored.position.quantity
+    for day in (1, 2):  # two nights of borrow, booked by the step's accrue
+        _step(trader, broker, _bar(T0 + timedelta(days=day), "100.5", "99.5", "100"))
+    report = _step(trader, broker, _bar(T0 + timedelta(days=3), "96", "93", "93"))
+    assert report.exits == ["SPY"]
+    carry = sum((c.amount for c in broker.carry_charges() if c.symbol == "SPY"), Decimal(0))
+    assert carry < 0  # borrow on the short, including the night settled at the close
+    [trade] = store.closed_trades()
+    price_only = _net("100", "93", quantity)
+    assert trade.profit_ratio == price_only + carry / (Decimal("100") * quantity)
+    row = store.recent("closed_trades", 1)[0]
+    assert Decimal(row["carry"]) == carry
+    cautious = Decimal(row["cautious_profit_ratio"])
+    assert cautious < price_only  # the cautious figure carries the same cost
+    assert store.get_value(f"carry_booked:SPY@{stored.position.entry_time.isoformat()}") == ""
+
+
+def test_trades_without_carry_record_zero_carry_in_unrestricted(tmp_path: Path) -> None:
+    store, broker, trader = _unrestricted(tmp_path, plans=[_short_plan()])  # borrow 0
+    _step(trader, broker, _bar(T0, "100.5", "99.5", "100"))
+    [stored] = store.open_positions()
+    _step(trader, broker, _bar(T0 + timedelta(hours=1), "96", "93", "93"))
+    [trade] = store.closed_trades()
+    assert trade.profit_ratio == _net("100", "93", stored.position.quantity)
+    assert Decimal(store.recent("closed_trades", 1)[0]["carry"]) == 0

@@ -101,6 +101,10 @@ def accrue_sim_carry(
     return forced
 
 
+def _carry_key(position_id: str) -> str:
+    return f"carry_booked:{position_id}"
+
+
 def _entry_fill_key(symbol: str) -> str:
     return f"entry_fill:{symbol}"
 
@@ -624,26 +628,36 @@ class PaperTrader:
         # A position sold in parts writes one row per part, all with the same position id;
         # ``StateStore.closed_trades`` merges them back into one trade.
         position_id = f"{symbol}@{position.entry_time.isoformat()}"
-        closed = ClosedTrade(symbol, when, result.profit_ratio, reason)
+        profit_ratio, cautious = result.profit_ratio, result.cautious_profit_ratio
+        carry = self._unbooked_carry(position, position_id)
+        if carry is not None and entry * quantity > 0:  # carry is part of the trade's result
+            profit_ratio += carry / (entry * quantity)
+            cautious += carry / (entry * quantity)
+        closed = ClosedTrade(symbol, when, profit_ratio, reason)
         self.store.record_close(
             closed,
             quantity,
             entry,
             fill,
-            cautious_profit_ratio=result.cautious_profit_ratio,
+            cautious_profit_ratio=cautious,
             fees=result.fees,
             planned_entry=position.plan.entry_price,
             planned_exit=trigger,
             confidence=position.plan.confidence,
             position_id=position_id,
+            carry=carry,
         )
         remaining = position.quantity - quantity
         if remaining > self.quantity_tolerance:
             position.quantity = remaining
             self.store.save_position(position, asset.value)
+            if carry is not None:  # the next part pays only carry booked after this one
+                booked = Decimal(self.store.get_value(_carry_key(position_id)) or "0")
+                self.store.set_value(_carry_key(position_id), str(booked + carry))
         else:
             self.store.remove_position(symbol)
             self.store.set_value(key, "")
+            self.store.set_value(_carry_key(position_id), "")
             if self.board is not None:  # grade the analysts on the whole position
                 whole = next(
                     (
@@ -655,14 +669,37 @@ class PaperTrader:
                 )
                 self.board.grade_trade(symbol, position.entry_time, whole)
         report.exits.append(symbol)
+        after = "after fees" if carry is None else f"after fees and carry {carry:+.2f}"
         self._alert(
-            "info" if result.profit_ratio >= 0 else "warning",
+            "info" if profit_ratio >= 0 else "warning",
             "closed",
             f"{'BUY to cover' if short else 'SELL'} {quantity} {symbol} @ {fill} "
-            f"({result.profit_ratio:+.2%} after fees, "
-            f"cautious {result.cautious_profit_ratio:+.2%}, {reason.value})",
+            f"({profit_ratio:+.2%} {after}, cautious {cautious:+.2%}, {reason.value})",
             report,
         )
+
+    def _unbooked_carry(self, position: OpenPosition, position_id: str) -> Decimal | None:
+        """Carry this position paid that no earlier part of it was charged with.
+
+        Unrestricted only (``None`` on other brokers): every charge the simulated book booked
+        for the symbol since the entry, including the settlement at the closing fill and a
+        liquidation fee, minus what earlier partial exits already took.
+        """
+
+        broker = self.broker
+        if not isinstance(broker, SimDerivativesBroker):
+            return None
+        symbol = position.plan.symbol
+        total = sum(
+            (
+                charge.amount
+                for charge in broker.carry_charges()
+                if charge.symbol == symbol and charge.at >= position.entry_time
+            ),
+            _ZERO,
+        )
+        booked = Decimal(self.store.get_value(_carry_key(position_id)) or "0")
+        return total - booked
 
     # ---- protective stops resting at the broker ---------------------------------------
     def _holds(self, symbol: str) -> bool:
