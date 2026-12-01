@@ -60,7 +60,7 @@ only behind the interlock). Python 3.12, NumPy core with optional extras (`ml`, 
 | 5 (done) | Microstructure and execution: LOB features, DeepLOB, queue model (hftbacktest ideas), realistic CEX (ccxt) and DEX (Uniswap v2/v3 math, gas, slippage) execution, dynamic capital allocation | `execution.venues`, `execution.amm` |
 | 6 (done) | Data, MCP and APIs: more providers, on-chain reads, macro data, new read-only MCP tools | `market_data`, `mcp_server` |
 | 7 (done) | Frontend strategy lab with tests | `apps/web` |
-| 8 | Open-source release: docs site, SEO/AEO, reading list, contribution guide | `docs/site` |
+| 8 (done) | Open-source release: docs site, SEO/AEO, reading list, contribution guide | `docs/site` |
 
 Each phase ships on its own branch with tests, CHANGELOG and docs, and wires new methods into
 the zoo catalog with status `implemented`; planned ones stay listed as `planned`.

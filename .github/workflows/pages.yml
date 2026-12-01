@@ -38,6 +38,7 @@ jobs:
           mkdir -p site/dist
           cp apps/web/index.html apps/web/styles.css apps/web/zoo.json apps/web/lab.json site/
           cp -r apps/web/dist/. site/dist/
+          python -m quant_os_core.docs_site.build site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

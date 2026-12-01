@@ -4,6 +4,16 @@
 
 ### Added
 
+- Open-source docs site, roadmap phase 8 (`quant_os_core.docs_site`):
+  - `python -m quant_os_core.docs_site.build OUT` generates an overview with quick start and
+    FAQ, a reading list and a contributor guide, published under `/docs/` on GitHub Pages.
+  - Search and answer-engine files: `sitemap.xml`, `robots.txt`, `llms.txt`, `llms-full.txt`;
+    every page has a canonical URL, Open Graph tags and schema.org JSON-LD
+    (SoftwareSourceCode, FAQPage, ItemList, HowTo, BreadcrumbList). The terminal page gains
+    the same tags and a Docs link.
+  - Reading list (`docs_site/reading_list.py`, mirrored to `docs/READING_LIST.md`): books,
+    papers and projects with the module that applies each idea and each project's licence.
+  - `docs/CONTRIBUTING.md`: how to add a technique to the model zoo.
 - Strategy lab, roadmap phase 7:
   - `quant_os_core.lab`: synthetic strategy scenarios (trending, choppy, crash) and a
     walk-forward comparison of five allocators with drift detection and a Monte Carlo
