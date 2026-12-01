@@ -53,8 +53,8 @@ only behind the interlock). Python 3.12, NumPy core with optional extras (`ml`, 
 
 | Phase | Scope | Package |
 |---|---|---|
-| 1 | Classical toolkit: FFT and wavelets, Kalman and particle filters, ADWIN and Page-Hinkley drift, Gaussian/Student-t copulas, quantile regression, Monte Carlo paths, bandits (UCB, Thompson, LinUCB), Bayesian optimisation (GP + EI); model catalog + API + frontend panel | `quant_os_core.advanced`, `quant_os_core.zoo` |
-| 2 | Automated alpha discovery: formulaic alpha operators (Qlib Alpha158 style), genetic symbolic regression, IC/RankIC scoring, ledger dedup; stacking/blending meta-learner; conformal intervals; online and meta learning | `advanced.alpha`, `ml.stacking` |
+| 1 (done) | Classical toolkit: FFT and wavelets, Kalman and particle filters, ADWIN and Page-Hinkley drift, Gaussian/Student-t copulas, quantile regression, Monte Carlo paths, bandits (UCB, Thompson, LinUCB), Bayesian optimisation (GP + EI); model catalog + API + frontend panel | `quant_os_core.advanced`, `quant_os_core.zoo` |
+| 2 (done) | Automated alpha discovery: formulaic alpha operators (Qlib Alpha158 style), genetic symbolic regression, IC/RankIC scoring, ledger dedup; stacking/blending meta-learner; conformal intervals; online and meta learning | `advanced.alpha`, `.symbolic`, `.stacking`, `.conformal`, `.online`, `.discovery`; LLM-driven RD-Agent loop and scheduled auto-promotion still planned |
 | 3 | Deep forecasting zoo (PyTorch extra): TFT, TimesNet, N-HiTS, DeepAR, TimeMixer, KAN, MoE, Bayesian NN (MC dropout), neural ODE, diffusion forecaster, GNN/GAT across assets, 1D/2D/3D CNNs, multi-task, self-supervised pretraining, transfer and continual learning | `forecasting.deep_zoo` |
 | 4 | Reinforcement learning: gymnasium env over the backtester; PPO, SAC, TD3; constrained RL (Lagrangian risk), model-based RL, multi-agent; neuro-evolution; NAS and hypernetworks as tuners | `rl` (extra `rl`) |
 | 5 | Microstructure and execution: LOB features, DeepLOB, queue model (hftbacktest ideas), realistic CEX (ccxt) and DEX (Uniswap v2/v3 math, gas, slippage) execution, dynamic capital allocation | `execution.venues`, `execution.amm` |

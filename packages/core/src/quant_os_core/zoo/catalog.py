@@ -80,7 +80,13 @@ CATALOG: tuple[ZooEntry, ...] = (
         "Koenker & Bassett 1978",
     ),
     _done("garch", "GARCH volatility", "statistics", "quant_os_core.forecasting.volatility"),
-    _plan("conformal", "Conformal prediction intervals", "statistics", 2),
+    _done(
+        "conformal",
+        "Conformal intervals (split, adaptive ACI, CQR)",
+        "statistics",
+        _A + "conformal",
+        "Gibbs & Candes 2021; Romano et al. 2019",
+    ),
     # Signal processing
     _done("fourier", "Fourier dominant cycles and band-pass", "signal_processing", _A + "spectral"),
     _done(
@@ -122,8 +128,19 @@ CATALOG: tuple[ZooEntry, ...] = (
         "quant_os_core.ml.meta_labeling",
         "Lopez de Prado 2018",
     ),
-    _plan("active_learning", "Active learning for labels", "classical_ml", 2),
-    _plan("symbolic_regression", "Symbolic regression", "alpha_discovery", 2, "gplearn, PySR"),
+    _done(
+        "active_learning",
+        "Active learning (uncertainty sampling)",
+        "classical_ml",
+        _A + "online",
+    ),
+    _done(
+        "symbolic_regression",
+        "Genetic symbolic regression",
+        "alpha_discovery",
+        _A + "symbolic",
+        "gplearn, PySR",
+    ),
     # Deep forecasting
     _done(
         "nbeats",
@@ -165,7 +182,12 @@ CATALOG: tuple[ZooEntry, ...] = (
     ),
     # Ensembles
     _done("ensemble", "Model ensembles", "ensembles", "quant_os_core.ml.ensemble"),
-    _plan("stacking_blending", "Stacking and blending meta-learner", "ensembles", 2),
+    _done(
+        "stacking_blending",
+        "Stacking and blending (purged time-series folds, NNLS)",
+        "ensembles",
+        _A + "stacking",
+    ),
     # Optimisation and online learning
     _done(
         "bayesian_optimisation", "Bayesian optimisation (GP + EI)", "optimisation", _A + "bayesopt"
@@ -173,7 +195,12 @@ CATALOG: tuple[ZooEntry, ...] = (
     _done(
         "bandits", "UCB1, Thompson, LinUCB contextual bandits", "online_learning", _A + "bandits"
     ),
-    _plan("online_meta_learning", "Online and meta learning", "online_learning", 2),
+    _done(
+        "online_meta_learning",
+        "Online learning (RLS) and expert weighting (Hedge, Fixed Share)",
+        "online_learning",
+        _A + "online",
+    ),
     _plan("neuroevolution", "Neuro-evolution", "optimisation", 4),
     # Reinforcement learning
     _plan("ppo", "PPO", "reinforcement_learning", 4, "FinRL"),
@@ -184,12 +211,19 @@ CATALOG: tuple[ZooEntry, ...] = (
     _plan("multi_agent_rl", "Multi-agent RL", "reinforcement_learning", 4),
     _plan("distributed_rl", "Distributed RL", "reinforcement_learning", 4),
     # Alpha discovery
-    _plan(
+    _done(
         "formulaic_alphas",
-        "Formulaic alpha operators",
+        "Formulaic alpha operators, Alpha158-lite and IC scoring",
         "alpha_discovery",
-        2,
-        "Microsoft Qlib Alpha158",
+        _A + "alpha",
+        "Microsoft Qlib Alpha158; Kakushadze 2016",
+    ),
+    _done(
+        "auto_alpha_search",
+        "Automated alpha discovery loop (search, Bonferroni, holdout, ledger)",
+        "alpha_discovery",
+        _A + "discovery",
+        "Microsoft Qlib, RD-Agent",
     ),
     _plan(
         "auto_alpha_agent",
