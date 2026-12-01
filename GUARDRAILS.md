@@ -121,11 +121,13 @@ unchanged.
 - **Visible:** the dashboard shows the banner "Unrestricted — not halal, paper only" and
   a warning alert is sent at start.
 
-**Rules 1-7 stay absolute for live trading in every mode** (halal, conventional and
+**On a live destination, rules 1-3, 6 and 7 hold in every mode** (halal, conventional and
 unrestricted): spot ownership only; no derivatives, forwards, options, CFDs, perpetuals or
-leveraged tokens; no margin, interest, financing or swap charges; no short selling;
-screens apply as above; selling an owned position is always allowed. Unrestricted mode never
-relaxes them on a live destination.
+leveraged tokens; no margin, interest, financing or swap charges; no short selling; no
+speculative forex and licensed venues only; selling an owned position is always allowed.
+The screens of rules 4 and 5 (sector, AAOIFI ratios, crypto tokens: R6, R7, R13) apply in
+halal mode only: conventional mode skips them by design, and unrestricted mode on a live
+destination behaves exactly like conventional mode (it never trades live anyway).
 
 ## AI and automation
 

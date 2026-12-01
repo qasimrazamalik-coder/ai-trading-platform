@@ -41,7 +41,9 @@
 
 - GUARDRAILS.md: new section "Unrestricted mode (owner decisions, 24 Nov and 1 Dec 2026)". Rule 8
   (leverage 1.0) and the cash basis of rule 10 are scoped to halal and conventional mode.
-  Rules 1-7 are restated as absolute for live in every mode. No halal rule was changed.
+  On live, rules 1-3, 6 and 7 hold in every mode; the rule 4 and 5 screens apply in halal
+  mode only (conventional skips them, unrestricted on live behaves like conventional). No
+  halal rule was changed.
 - Dashboard note: futures, margin and short selling are blocked on live in every mode;
   only unrestricted mode allows them, in simulation.
 
