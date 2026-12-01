@@ -240,3 +240,14 @@ def test_http_transport_auth_and_protocol(http_server: str) -> None:
     assert (
         _post(f"{http_server}/mcp/{TOKEN}", discover, {"Origin": "https://evil.example"})[0] == 403
     )
+
+
+def test_http_transport_rejects_an_oversized_integer(http_server: str) -> None:
+    raw = b'{"jsonrpc": "2.0", "id": ' + b"9" * 5000 + b"}"
+    request = urllib.request.Request(
+        f"{http_server}/mcp/{TOKEN}", data=raw, headers={"Content-Type": "application/json"}
+    )
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        urllib.request.urlopen(request, timeout=5)
+    assert caught.value.code == 400
+    assert json.loads(caught.value.read())["error"]["code"] == -32700

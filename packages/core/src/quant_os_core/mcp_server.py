@@ -43,6 +43,7 @@ from quant_os_core.agents.signals import (
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
 from quant_os_core.knowledge.rag import LANGUAGES, KnowledgeBase, answer_multilingual
 from quant_os_core.mcp_board_tools import BOARD_TOOLS, BoardTools, ToolError, decimal_arg
+from quant_os_core.mcp_research_tools import RESEARCH_TOOLS, ResearchTools
 from quant_os_core.ops.state import StateStore
 from quant_os_core.shariah import CompanyFinancials, CryptoAsset, ShariahGate, ShariahProfile
 
@@ -57,7 +58,9 @@ INSTRUCTIONS = (
     "live. Use knowledge_search before answering trading, quant-math, psychology or halal-rule "
     "questions and cite the sources. As an analyst: call get_research_tasks, research each task "
     "with your own tools, answer with submit_analyst_report (name yourself in 'source'). Use "
-    "evaluate_trade_plan for dry runs; submit_trade_proposal records paper proposals only."
+    "evaluate_trade_plan for dry runs; submit_trade_proposal records paper proposals only. "
+    "Research calculators (zoo_catalog, dex_quote_v2, monte_carlo_drawdown, conformal_interval, "
+    "drift_check, compare_allocators) are read-only simulations."
 )
 
 JSON = dict[str, Any]
@@ -386,7 +389,12 @@ class QuantOsMcp:
         self.llm = llm
         self.clock = clock
         self.legacy_version: str | None = None
-        self.tools: list[JSON] = [*TOOLS, *ADVANCED_TOOLS, *(BOARD_TOOLS if board else [])]
+        self.tools: list[JSON] = [
+            *TOOLS,
+            *ADVANCED_TOOLS,
+            *RESEARCH_TOOLS,
+            *(BOARD_TOOLS if board else []),
+        ]
         self._tools: dict[str, Callable[[Mapping[str, Any]], str]] = {
             "knowledge_search": self._knowledge_search,
             "shariah_check": self._shariah_check,
@@ -407,6 +415,8 @@ class QuantOsMcp:
             "knowledge_ask": self._knowledge_ask,
         }
         self._tools.update({name: _tool_errors(fn) for name, fn in advanced.items()})
+        research = ResearchTools().handlers()
+        self._tools.update({name: _tool_errors(fn) for name, fn in research.items()})
         if board is not None:
             self._tools.update(board.handlers())
 
@@ -798,7 +808,7 @@ class QuantOsMcp:
                 continue
             try:
                 message = json.loads(line)
-            except json.JSONDecodeError:
+            except ValueError:  # JSONDecodeError, or an integer too long to parse
                 reply: JSON | None = self._error(None, -32700, "parse error")
             else:
                 try:
