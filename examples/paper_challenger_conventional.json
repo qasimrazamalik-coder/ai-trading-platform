@@ -1,0 +1,39 @@
+{
+  "_note": "Strategy-matrix challenger for the conventional book (ensemble trend vote, passed the 1d/1w/1mo gate). NOT halal. Run 30 days in its own Alpaca paper account (a mode switch needs a flat account).",
+  "shariah_mode": "conventional",
+  "signal": "ensemble",
+  "state": "state/challenger_conv.db",
+  "board": "state/board.db",
+  "dial": "balanced",
+  "model": null,
+  "day_trading": false,
+  "timeframe": "1Day",
+  "interval_minutes": 1440,
+  "lookback_days": 500,
+  "alerts": {
+    "ntfy_topic": "replace-with-a-long-private-topic-name",
+    "webhook_url": null
+  },
+  "universe": [
+    {
+      "symbol": "SPY",
+      "asset_class": "etf"
+    },
+    {
+      "symbol": "QQQ",
+      "asset_class": "etf"
+    },
+    {
+      "symbol": "XLK",
+      "asset_class": "etf"
+    },
+    {
+      "symbol": "XLE",
+      "asset_class": "etf"
+    },
+    {
+      "symbol": "GLD",
+      "asset_class": "etf"
+    }
+  ]
+}

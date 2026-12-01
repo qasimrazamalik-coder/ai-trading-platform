@@ -150,7 +150,7 @@ Switch to it:
 5. Start the dashboard with `--config paper_core.json` and no `--state`. It follows the mode
    and shows the banner "Unrestricted — not halal, paper only".
 
-Leverage: `unrestricted.max_leverage` defaults to 2.0 and cannot go above 5.0. The settings
+Leverage: `unrestricted.max_leverage` defaults to 2.0 and cannot go above 4.0. The settings
 panel can only lower the config value (applies at the next start). Each position is capped
 at 20% of equity on notional, long or short.
 

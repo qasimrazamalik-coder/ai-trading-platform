@@ -97,8 +97,8 @@ def test_unrestricted_state_file_is_separate(tmp_path: Path) -> None:
 
 def test_unrestricted_profile_selected() -> None:
     profile = _profile(UNR)
-    assert profile.unrestricted and not profile.halal
-    assert not _profile({"shariah_mode": "conventional"}).unrestricted
+    assert profile.simulation_unrestricted and not profile.halal
+    assert not _profile({"shariah_mode": "conventional"}).simulation_unrestricted
 
 
 def test_paper_destination_is_sim_only_for_unrestricted() -> None:
@@ -108,7 +108,7 @@ def test_paper_destination_is_sim_only_for_unrestricted() -> None:
 
 
 def test_unrestricted_refuses_when_live_enabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     config = tmp_path / "paper.json"
     config.write_text(json.dumps({**UNR, "state": str(tmp_path / "trading.db")}), "utf-8")
@@ -116,13 +116,14 @@ def test_unrestricted_refuses_when_live_enabled(
     monkeypatch.setattr(run_paper, "build_trader", lambda raw: built.append(raw))
     # live flag set without the production interlock: still counts as live being requested
     monkeypatch.setenv("QUANT_OS_LIVE_TRADING_ENABLED", "true")
-    with pytest.raises(SystemExit, match="unrestricted"):
-        run_paper.main(["--config", str(config), "--once"])
+    # main's runner turns a start-up refusal into exit code EXIT_REFUSED plus a message
+    assert run_paper.main(["--config", str(config), "--once"]) == run_paper.EXIT_REFUSED
+    assert "cannot start in unrestricted mode" in capsys.readouterr().err
     # live fully switched on: refused too
     monkeypatch.setenv("QUANT_OS_ENV", "production")
     monkeypatch.setenv("QUANT_OS_LIVE_TRADING_ACK", "I_UNDERSTAND_REAL_MONEY_RISK")
-    with pytest.raises(SystemExit, match="unrestricted"):
-        run_paper.main(["--config", str(config), "--once"])
+    assert run_paper.main(["--config", str(config), "--once"]) == run_paper.EXIT_REFUSED
+    assert "cannot start in unrestricted mode" in capsys.readouterr().err
     assert built == []  # refused before any trader was built
 
 
@@ -174,6 +175,12 @@ def test_unrestricted_start_sends_warning_alert(
 
     class _Store:
         def log(self, *args: Any) -> None:
+            pass
+
+        def get_value(self, key: str) -> str:  # main's step schedule (loop.last_step_at)
+            return ""
+
+        def set_value(self, key: str, value: str) -> None:
             pass
 
     trader = SimpleNamespace(
@@ -408,7 +415,7 @@ def _run_core(tmp_path: Path, **extra: Any) -> list[Destination]:
     bars = {s: _bars(i) for i, s in enumerate(SYMBOLS)}
     for symbol, series in bars.items():
         broker.update_mark(InstrumentId(venue="PAPER", symbol=symbol), series[-1].close)
-    gate = _SpyGate(ShariahProfile.unrestricted_mode())
+    gate = _SpyGate(ShariahProfile.unrestricted())
     gate.seen = []
     store = StateStore(tmp_path / "core.db")
     core = CoreRebalancer(

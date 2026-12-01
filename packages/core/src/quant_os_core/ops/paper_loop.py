@@ -999,7 +999,7 @@ class PaperTrader:
             plan = self.signal(symbol, series)
             if plan is None:
                 continue
-            if plan.is_short and not self.pipeline.shariah.profile.unrestricted:
+            if plan.is_short and not self.pipeline.shariah.profile.simulation_unrestricted:
                 reason = "short plans need unrestricted mode"
                 self.store.record_decision(now, symbol, False, reason, _ZERO, [])
                 self.store.log("info", "loop", f"{symbol} plan dropped: {reason}")

@@ -78,6 +78,35 @@ def _portfolio_vol(
     return math.sqrt(max(var, 0.0) * TRADING_DAYS)
 
 
+WEIGHTINGS = ("inverse_vol", "equal", "momentum", "top_momentum")
+MOMENTUM_WINDOW = 126  # about six months of trading days
+TOP_MOMENTUM_WINDOW = 189  # about nine months: fits the live loop's ~220-bar lookback
+
+
+def _cap_and_redistribute(
+    weights: Mapping[str, float], caps: Mapping[str, float]
+) -> dict[str, float]:
+    """Cap each weight at its own cap and hand the excess to funds still below theirs, pro rata.
+
+    Only funds that already hold a weight receive any (a fund held as cash by the trend rule
+    stays cash), and the total never grows; what no fund can take stays cash.
+    """
+
+    out = dict(weights)
+    for _ in range(len(out)):
+        excess = sum(w - caps[s] for s, w in out.items() if w > caps[s])
+        if excess <= 1e-12:
+            break
+        out = {s: min(w, caps[s]) for s, w in out.items()}
+        room = {s: w for s, w in out.items() if 0 < w < caps[s]}
+        total = sum(room.values())
+        if total <= 0:
+            break
+        for symbol, weight in room.items():
+            out[symbol] = weight + excess * weight / total
+    return {s: min(w, caps[s]) for s, w in out.items()}
+
+
 def target_weights(
     closes: Mapping[str, Sequence[float]],
     mode: CoreMode = CoreMode.DEFENSIVE,
@@ -85,35 +114,81 @@ def target_weights(
     vol_window: int = VOL_WINDOW,
     trend_window: int = TREND_WINDOW,
     target_vol: float | None = None,
+    weighting: str = "inverse_vol",
+    max_weight: float | None = None,
+    symbol_caps: Mapping[str, float] | None = None,
+    trend_filter_symbols: frozenset[str] = frozenset(),
+    top_n: int = 5,
 ) -> dict[str, Decimal]:
     """Target weight per symbol from daily closes ending at the decision bar.
 
-    Weights are non-negative and sum to at most 1; the remainder is cash. With
-    ``target_vol`` (annualised, e.g. 0.10), a book whose recent volatility is above the
+    Weights are non-negative and sum to at most 1; the remainder is cash. ``weighting`` is
+    ``inverse_vol`` (calmer funds get more), ``equal``, or ``momentum`` (weight in proportion
+    to the six-month gain; a fund that fell over that window gets none and its share stays
+    cash), or ``top_momentum`` (dual momentum in the style of Gary Antonacci: equal weights in
+    the ``top_n`` funds with the best nine-month gain, only those that rose; the rest cash).
+    ``trend_filter_symbols`` applies the defensive trend rule (held only above the
+    200-day average) to those symbols in any mode. ``symbol_caps`` sets a lower cap for
+    chosen symbols (e.g. a small crypto sleeve); capped excess is redistributed the same way.
+    With ``max_weight`` (e.g. just under the risk engine's 20% position cap), a weight above
+    it is capped and the excess handed to the other held funds instead of sitting in cash.
+    With ``target_vol`` (annualised, e.g. 0.10), a book whose recent volatility is above the
     target is scaled down pro rata and the rest held as cash; it is never scaled up.
     """
 
     if target_vol is not None and not (math.isfinite(target_vol) and target_vol > 0):
         raise ValueError("target_vol must be a positive finite number")
+    if weighting not in WEIGHTINGS:
+        raise ValueError(f"weighting must be one of {WEIGHTINGS}")
+    if max_weight is not None and not (math.isfinite(max_weight) and 0 < max_weight <= 1):
+        raise ValueError("max_weight must be in (0, 1]")
     if not closes:
         raise ValueError("closes must not be empty")
-    need = max(vol_window + 1, trend_window if mode is CoreMode.DEFENSIVE else 0)
+    need = max(
+        vol_window + 1,
+        trend_window if mode is CoreMode.DEFENSIVE or trend_filter_symbols else 0,
+        MOMENTUM_WINDOW + 1 if weighting == "momentum" else 0,
+        TOP_MOMENTUM_WINDOW + 1 if weighting == "top_momentum" else 0,
+    )
     for symbol, series in closes.items():
         if len(series) < need:
             raise ValueError(f"{symbol}: need at least {need} closes, got {len(series)}")
         if any(not math.isfinite(p) or p <= 0 for p in series[-need:]):
             raise ValueError(f"{symbol}: closes must be finite and positive")
-    inverse = {s: 1.0 / _annual_vol(c, vol_window) for s, c in closes.items()}
+    if weighting == "equal":
+        inverse = {s: 1.0 for s in closes}
+    elif weighting == "top_momentum":
+        if top_n < 1:
+            raise ValueError("top_n must be at least 1")
+        gains = {
+            s: float(c[-1]) / float(c[-1 - TOP_MOMENTUM_WINDOW]) - 1.0 for s, c in closes.items()
+        }
+        winners = sorted((s for s, g in gains.items() if g > 0), key=lambda s: -gains[s])
+        chosen = set(winners[:top_n])
+        if not chosen:  # nothing rose: hold cash
+            return {s: Decimal(0) for s in closes}
+        inverse = {s: 1.0 if s in chosen else 0.0 for s in closes}
+    elif weighting == "momentum":
+        gains = {s: float(c[-1]) / float(c[-1 - MOMENTUM_WINDOW]) - 1.0 for s, c in closes.items()}
+        inverse = {s: max(g, 0.0) for s, g in gains.items()}
+        if not any(inverse.values()):  # nothing rose over the window: hold cash
+            return {s: Decimal(0) for s in closes}
+    else:
+        inverse = {s: 1.0 / _annual_vol(c, vol_window) for s, c in closes.items()}
     total = sum(inverse.values())
     raw: dict[str, float] = {}
     for symbol, inv in inverse.items():
         weight = inv / total
-        if mode is CoreMode.DEFENSIVE:
+        if mode is CoreMode.DEFENSIVE or symbol in trend_filter_symbols:
             series = closes[symbol]
             average = sum(series[-trend_window:]) / trend_window
             if series[-1] <= average:
                 weight = 0.0
         raw[symbol] = weight
+    if max_weight is not None or symbol_caps:
+        top = 1.0 if max_weight is None else max_weight
+        caps = {s: min(top, (symbol_caps or {}).get(s, top)) for s in raw}
+        raw = _cap_and_redistribute(raw, caps)
     if target_vol is not None and any(w > 0 for w in raw.values()):
         book_vol = _portfolio_vol(closes, raw, vol_window)
         if book_vol > target_vol:

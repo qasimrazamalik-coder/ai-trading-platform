@@ -85,7 +85,7 @@ def test_short_open_and_cover_pnl() -> None:
 
 
 def test_future_multiplier_pnl() -> None:
-    broker = _broker({"ES": _es()}, leverage="5")
+    broker = _broker({"ES": _es()}, leverage="4")
     broker.update_mark(_iid("ES"), Decimal("5000"), T0)
     assert broker.submit(_order("f1", "ES", OrderSide.BUY, "1")).status is OrderStatus.FILLED
     broker.update_mark(_iid("ES"), Decimal("5010"), T0)
@@ -123,8 +123,8 @@ def test_reducing_order_allowed_when_over_buying_power() -> None:
 
 
 def test_order_over_initial_margin_rejected() -> None:
-    # SPY needs 50% initial margin: with leverage 5 the margin, not buying power, binds.
-    broker = _broker(cash="10000", leverage="5")
+    # SPY needs 50% initial margin: with leverage 4 the margin, not buying power, binds.
+    broker = _broker(cash="10000", leverage="4")
     broker.update_mark(_iid("SPY"), Decimal("100"), T0)
     state = broker.submit(_order("m1", "SPY", OrderSide.BUY, "250"))  # 25000 notional
     assert state.status is OrderStatus.REJECTED
@@ -159,7 +159,7 @@ def test_market_order_without_mark_rejected() -> None:
 
 def test_update_mark_applies_price_scale() -> None:
     gold = replace(CONTRACTS["XAUUSD"], data_available=True)  # price_scale 100
-    broker = _broker({"XAUUSD": gold}, leverage="5")
+    broker = _broker({"XAUUSD": gold}, leverage="4")
     broker.update_mark(_iid("XAUUSD"), Decimal("20"), T0)  # ETF series price
     broker.submit(_order("g1", "XAUUSD", OrderSide.BUY, "1"))
     (position,) = broker.positions()
@@ -180,16 +180,16 @@ def test_slippage_applied_against_trader() -> None:
 
 
 def test_fee_charged_on_multiplied_notional() -> None:
-    broker = _broker({"ES": _es()}, fee="0.0001", leverage="5")
+    broker = _broker({"ES": _es()}, cash="150000", fee="0.0001", leverage="4")
     broker.update_mark(_iid("ES"), Decimal("5000"), T0)
     broker.submit(_order("f1", "ES", OrderSide.BUY, "2"))
     (fill,) = broker.fills()
     assert fill.fee == Decimal("50")  # 2 x 5000 x 50 x 0.0001
-    assert broker.account().cash == Decimal("99950")
+    assert broker.account().cash == Decimal("149950")
 
 
 def test_signed_averaging_and_flip() -> None:
-    broker = _broker(leverage="5")
+    broker = _broker(leverage="4")
     broker.update_mark(_iid("SPY"), Decimal("100"), T0)
     broker.submit(_order("a1", "SPY", OrderSide.BUY, "10"))
     broker.update_mark(_iid("SPY"), Decimal("110"), T0)
@@ -243,9 +243,9 @@ def test_duplicate_client_order_id_is_idempotent() -> None:
 
 
 def test_leverage_has_a_hard_ceiling() -> None:
-    _broker(leverage="5.0")
+    _broker(leverage="4.0")
     with pytest.raises(ValueError, match="max_leverage"):
-        _broker(leverage="5.01")
+        _broker(leverage="4.01")
     with pytest.raises(ValueError, match="max_leverage"):
         _broker(leverage="0")
 

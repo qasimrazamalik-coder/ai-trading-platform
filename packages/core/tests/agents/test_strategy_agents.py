@@ -5,7 +5,14 @@ import pytest
 
 from quant_os_core.agents.exits import Bar
 from quant_os_core.agents.profit_engine import expected_edge
-from quant_os_core.agents.strategy_agents import AgentCrew, DcaAgent, GridAgent
+from quant_os_core.agents.strategy_agents import (
+    AgentCrew,
+    DcaAgent,
+    GoldenCross,
+    GridAgent,
+    Rsi2Pullback,
+    TurtleBreakout,
+)
 from quant_os_core.agents.trade_plan import TradePlan
 from quant_os_core.ops.run_paper import _signal
 
@@ -87,3 +94,34 @@ def test_run_paper_builds_the_crew_from_config() -> None:
     ]
     with pytest.raises(ValueError, match="unknown agents"):
         _signal({"agents": ["martingale"]})
+
+
+def test_turtle_buys_a_close_above_the_55_day_high() -> None:
+    flat = ["100"] * 70
+    plan = TurtleBreakout()("SPUS", _bars([*flat, "103"]))
+    assert plan is not None and plan.justification.startswith("[turtle]")
+    assert plan.reward_to_risk == 2 and plan.entry_price == Decimal("103")
+    assert TurtleBreakout()("SPUS", _bars([*flat, "100"])) is None
+
+
+def test_golden_cross_fires_only_on_the_crossing_day() -> None:
+    falling = [str(200 - i * 0.5) for i in range(200)]
+    rising = [str(100 + i * 2) for i in range(60)]
+    series = _bars([*falling, *rising])
+    days = [i for i in range(205, len(series)) if GoldenCross()("SPUS", series[: i + 1])]
+    assert len(days) == 1  # one cross, one plan
+
+
+def test_rsi2_buys_a_sharp_dip_inside_an_uptrend_only() -> None:
+    uptrend = [str(100 + i * 0.3) for i in range(220)]
+    dip = _bars([*uptrend, "160", "155"])  # two sharp down days, still above the average
+    plan = Rsi2Pullback()("SPUS", dip)
+    assert plan is not None and plan.justification.startswith("[rsi2]")
+    assert plan.reward_to_risk == Decimal("1.5")
+    downtrend = [str(300 - i * 0.3) for i in range(220)]
+    assert Rsi2Pullback()("SPUS", _bars([*downtrend, "230", "225"])) is None
+
+
+def test_run_paper_knows_the_traders_strategies() -> None:
+    crew = _signal({"agents": ["turtle", "golden_cross", "rsi2"]})
+    assert [n for n, _ in crew.agents] == ["turtle", "golden_cross", "rsi2"]

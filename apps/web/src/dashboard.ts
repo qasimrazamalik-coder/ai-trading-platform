@@ -1,4 +1,4 @@
-import { loadHealth, loadTerminalState, submitPaperOrder, type LoadResult } from "./api.js";
+import { loadHealth, loadTerminalState, loadZoo, submitPaperOrder, type LoadResult } from "./api.js";
 import {
   calendar,
   fallbackTerminalState,
@@ -14,7 +14,8 @@ import type {
   MetricCardData,
   TerminalCandle,
   TerminalNews,
-  TerminalState
+  TerminalState,
+  ZooResponse
 } from "./types.js";
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -500,6 +501,74 @@ function renderAcademy(): HTMLElement {
   return root;
 }
 
+function renderZooTable(zoo: ZooResponse, family: string, status: string): HTMLElement {
+  const table = element("table", "zoo-table");
+  const head = element("tr");
+  ["Technique", "Family", "Status", "Where / phase", "Idea from"].forEach((label) =>
+    head.append(element("th", undefined, label))
+  );
+  table.append(head);
+  zoo.entries
+    .filter((entry) => (family === "all" || entry.family === family) && (status === "all" || entry.status === status))
+    .forEach((entry) => {
+      const row = element("tr");
+      const where = entry.module ?? `planned · phase ${entry.phase}`;
+      row.append(
+        element("td", undefined, entry.name),
+        element("td", undefined, entry.family.replaceAll("_", " ")),
+        element("td", `zoo-status ${entry.status}`, entry.status),
+        element("td", "zoo-module", where),
+        element("td", undefined, entry.inspired_by || "—")
+      );
+      table.append(row);
+    });
+  return table;
+}
+
+function renderModelZoo(zoo: ZooResponse | null): HTMLElement {
+  const root = element("section", "panel zoo-panel");
+  if (!zoo) {
+    root.append(
+      element("h2", undefined, "Model zoo"),
+      element("p", "panel-subtitle", "The API is offline. Start it with `uvicorn quant_os_api.main:app` to list every technique.")
+    );
+    return root;
+  }
+  const header = element("div", "panel-header");
+  const titles = element("div");
+  titles.append(
+    element("h2", undefined, "Model zoo"),
+    element("span", "panel-subtitle", "Every technique enters as a challenger and must beat the champion out of sample.")
+  );
+  header.append(titles, element("span", "status-pill", `${zoo.implemented} built · ${zoo.planned} planned`));
+  const controls = element("div", "zoo-controls");
+  const familySelect = element("select");
+  familySelect.setAttribute("aria-label", "Filter by family");
+  ["all", ...Object.keys(zoo.families)].forEach((name) => {
+    const option = element("option", undefined, name === "all" ? "All families" : name.replaceAll("_", " "));
+    option.value = name;
+    familySelect.append(option);
+  });
+  const statusSelect = element("select");
+  statusSelect.setAttribute("aria-label", "Filter by status");
+  ["all", "implemented", "planned"].forEach((name) => {
+    const option = element("option", undefined, name === "all" ? "All statuses" : name);
+    option.value = name;
+    statusSelect.append(option);
+  });
+  controls.append(familySelect, statusSelect);
+  let table = renderZooTable(zoo, "all", "all");
+  const refresh = (): void => {
+    const next = renderZooTable(zoo, familySelect.value, statusSelect.value);
+    table.replaceWith(next);
+    table = next;
+  };
+  familySelect.addEventListener("change", refresh);
+  statusSelect.addEventListener("change", refresh);
+  root.append(header, controls, table);
+  return root;
+}
+
 function setView(title: string, eyebrow: string, content: HTMLElement): void {
   const root = document.querySelector<HTMLElement>("#app");
   const heading = document.querySelector<HTMLElement>("#page-title");
@@ -522,6 +591,9 @@ function bindNavigation(): void {
       else if (view === "analytics") setView("Research Command Center", "Analytics terminal", renderAnalytics());
       else if (view === "strategies") setView("Strategy Laboratory", "Build · test · falsify", renderStrategyLab());
       else if (view === "academy") setView("Academy", "Interactive learning", renderAcademy());
+      else if (view === "models") {
+        void loadZoo().then((zoo) => setView("Model Zoo", "Quant · ML · DL · RL", renderModelZoo(zoo)));
+      }
       else setView("Research Command Center", "Analytics terminal", renderAnalytics());
     });
   });

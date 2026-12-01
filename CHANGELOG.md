@@ -16,16 +16,30 @@
   financing, borrow fees, roll and expiry, and liquidation. All unrestricted orders go here.
 - `config/contracts.json`: contract specs. Only BTC-PERP and SPY are tradable now (price data
   and multiplier 1); ES, GC, CL, EURUSD and XAUUSD are listed but refused.
-- Risk limits for unrestricted mode: `unrestricted.max_leverage` (default 2.0, ceiling 5.0),
+- Risk limits for unrestricted mode: `unrestricted.max_leverage` (default 2.0, ceiling 4.0),
   20% position cap on absolute notional, short plans, marked-to-market loss locks.
 - Unrestricted backtests with carry costs; the report adds destination, unmodelled costs,
   carry total and forced closes.
 - Separate state file `state/trading.unrestricted.db`. Dashboard banner, short positions
   shown as short, leverage setting label (English, Urdu, Arabic).
 
+### Merged with main's unrestricted simulation mode (1 Dec 2026)
+
+- One unrestricted design: main's `ShariahProfile.unrestricted()` / `simulation_unrestricted`
+  names and `trading.unrestricted.db` state file, with this branch's destination-aware gate
+  (relaxed only off `Destination.LIVE`, R14 kept), simulated broker and live wall.
+- One leverage ceiling, 4.0 (`MAX_LEVERAGE_CEILING`, main's stricter cap); default 2.0. The
+  config may give `unrestricted.max_leverage` or the top-level `max_leverage`; the lower wins.
+- **Removed:** the third key for live unrestricted trading (`QUANT_OS_LIVE_UNRESTRICTED_ACK`,
+  `Settings.live_unrestricted_ack`, `LIVE_UNRESTRICTED_ACK`, GUARDRAILS rule 17a as written
+  on 1 Dec 2026). **Reason:** owner decision in chat, 1 Dec 2026: unrestricted mode is "not
+  live for now". Rule 17a now says unrestricted is paper and backtest only; rule 17b (DEX
+  signing) is scoped to halal and conventional modes. Tests:
+  `test_unrestricted_stays_refused_live_even_with_the_old_third_key`.
+
 ### Changed
 
-- GUARDRAILS.md: new section "Unrestricted mode (owner decision, 24 Nov 2026)". Rule 8
+- GUARDRAILS.md: new section "Unrestricted mode (owner decisions, 24 Nov and 1 Dec 2026)". Rule 8
   (leverage 1.0) and the cash basis of rule 10 are scoped to halal and conventional mode.
   Rules 1-7 are restated as absolute for live in every mode. No halal rule was changed.
 - Dashboard note: futures, margin and short selling are blocked on live in every mode;
@@ -35,6 +49,85 @@
 
 ### Added
 
+- Automated alpha discovery, roadmap phase 2 (`quant_os_core.advanced`):
+  - `alpha`: backward-looking formulaic operators (Qlib/101-Alphas style, reimplemented),
+    `alpha158_lite` features, cross-sectional IC/RankIC, IC summary, turnover, quantile spread.
+  - `symbolic`: genetic-programming symbolic regression with protected operators, parsimony
+    pressure and a hall of fame.
+  - `stacking`: purged expanding-window folds, stacking (NNLS or ridge meta) and blending.
+  - `conformal`: split conformal, adaptive conformal inference for time series, CQR.
+  - `online`: recursive least squares, Hedge and Fixed Share expert weighting, uncertainty
+    sampling for active learning.
+  - `discovery.discover_alphas`: train / validation / sealed holdout split with label gaps,
+    next-bar labels by default (`execution_lag=1`), IC t-stats on non-overlapping label
+    windows, formulaic plus symbolic candidates, Bonferroni t-stat bar, rank-based
+    near-duplicate removal, a one-shot holdout that must clear its own t-stat (`holdout_z`),
+    and registration of confirmed alphas as `proposed` hypotheses in the research desk
+    ledger (the breaker and champion/challenger gate still decide). It proposes research only.
+- Advanced quant toolkit, roadmap phase 1 (`quant_os_core.advanced`): FFT cycles and
+  band-pass, Haar/db2 wavelets with denoising, Kalman local-level and dynamic hedge ratio,
+  particle filter for stochastic volatility, ADWIN and Page-Hinkley drift detectors, Gaussian
+  and Student-t copulas, quantile regression, Monte Carlo (GBM, stationary block bootstrap,
+  drawdown distribution), bandits (UCB1, Thompson, discounted Thompson, LinUCB) and Gaussian
+  process Bayesian optimisation. Research tools only: they rank, filter or tune; none can size
+  or send an order. Roadmap: `docs/superpowers/specs/2026-12-01-state-of-the-art-roadmap-design.md`.
+- Model zoo catalog (`quant_os_core.zoo`) of every implemented and planned technique, served at
+  `GET /zoo`, shown in a new "Model zoo" view of the web terminal, and published as a static
+  demo to GitHub Pages (`.github/workflows/pages.yml`, `scripts/export_zoo.py`).
+- Third key for live unrestricted trading (GUARDRAILS rules 17a and 17b, owner decision
+  2026-12-01). `Settings.live_unrestricted_ack` must equal `LIVE_UNRESTRICTED_ACK` before
+  `ShariahProfile.unrestricted()` accepts live trading; the two-key interlock, the 4.0
+  leverage cap, R14 and risk rules 9-13 still apply. On-chain execution is simulated by
+  default and signs only behind the same interlock with a key from the environment.
+  **Reason:** the owner is releasing the project as open-source research and wants every
+  method testable live, while an install that sets no keys stays paper only. Halal and
+  conventional modes are unchanged. Test:
+  `test_unrestricted_live_needs_the_exact_third_key`. **Superseded and removed on 1 Dec 2026**
+  (owner: unrestricted is "not live for now"); see the unrestricted-mode section above.
+- Research desk (`quant_os_core.desk`, design in `docs/AGENT_ORG.md`): hypothesis ledger with
+  fingerprint and embedding dedup so a dead idea is never retested, trial counter for the
+  deflated Sharpe, rewrite budget (3) and a holdout that can be opened once; a curator that
+  enforces a URL allowlist and quarantines prompt-injected sources; a `StrategySpec` schema
+  that language models fill instead of writing code, a fixed-template coder and a static
+  import guard; a breaker with a repeatable screen (in-sample, 2x costs, stress windows) and a
+  one-shot sealed-holdout final (DSR, Monte Carlo); a critic whose rewrites may only add
+  filters, tighten stops or lower confidence; an orchestrator (schedule, router, admission
+  cap, daily token and backtest budgets); a reporter (morning report, weekly scorecard via
+  ntfy/webhook/email); a regime switcher that only shrinks risky sleeves and an execution
+  timer that quotes maker-first. **Reason:** owner asked for a self-improving multi-agent
+  desk. No desk component can size, approve or send an order; every plan still passes the
+  entry pipeline. Tests: `packages/core/tests/desk/`.
+- Unrestricted simulation mode (`shariah_mode: "unrestricted"`, owner decision 2026-12-01).
+  **Reason:** the owner asked for backtesting, paper trading and strategy testing across every
+  kind of trading (margin, leverage, short selling, futures, options, forex) to compare against
+  the halal book. The mode is NOT halal and needs no scholar sign-off because it claims no
+  halal status; halal and conventional modes are unchanged. Only R14 (licensed venue) stays in
+  the gate; the risk engine allows shorts and gross/net leverage up to `max_leverage` (default
+  2.0, hard cap 4.0); position, daily-loss, drawdown, stop and kill-switch rules stay. The
+  paper loop refuses the mode when live trading is enabled, it keeps its own state file
+  (`trading.unrestricted.db`), and starts send a warning alert. Tests:
+  `tests/ops/test_shariah_mode.py`.
+- `research/backtests/fetch_intraday.py` and `research/backtests/strategy_matrix.py`: ten
+  strategies x five timeframes x seven account sizes, halal, conventional and crypto baskets,
+  with holdout, deflated Sharpe and PBO gates.
+- Strategy-matrix challengers as paper signals: `signal: "ensemble"` (four-way trend vote,
+  passed the gate on conventional daily ETFs) and `signal: "vol_target"` (trend with a calm-
+  volatility filter, best halal daily pick). Configs: `examples/paper_challenger_halal.json`
+  (six halal funds) and `examples/paper_challenger_conventional.json`, each for its own Alpaca
+  paper account. Tests: `tests/ops/test_matrix_signals.py`.
+- Changed: an unknown `signal` value now refuses to start (it used to fall back to Donchian
+  silently), and `ensemble` / `vol_target` refuse a `lookback_days` too short for their
+  202-272 bars. `ops.bot_backtest` hands the bot 300 bars per step (was 260).
+- `research/backtests/cross_asset.py` (dual momentum, Faber 10-month SMA, protective breadth,
+  turn of the month, 12-month time-series momentum, volatility targeting, weekly momentum) and
+  `research/backtests/matrix_unrestricted.py` (long/short, 2x leverage, margin and borrow
+  costs, Black-Scholes option overlays) for the unrestricted mode.
+- Dashboard Backtests tab: every run saved by `ops.bot_backtest` (picker that follows the
+  newest run, 20-second refresh), KPIs, equity, drawdown and monthly-return charts, yearly
+  returns, results by symbol, exit reasons, a histogram of trade results, buy-and-hold
+  comparison, blocked ideas, closed trades and an all-runs table (`GET /api/backtests`,
+  `GET /api/backtests/run?id=`; ids checked so no other file can be read). The Overview adds
+  the same breakdowns and a closed-trades table for paper trading. English, Urdu and Arabic.
 - Shariah gate (AAOIFI SS21 screen, purification, no derivatives/margin/shorting), Freqtrade-style
   protections, pre-registered trade plans, analyst council and entry pipeline.
 - Exit manager, trade simulator, Alpaca/EDGAR/KMI adapters, Ollama analysts, meta-labelling and
@@ -81,6 +174,37 @@
   `setup_schedule.ps1` registers a Sunday learning task: an Alpaca-data backtest at $50 and
   $100, then the core tuner with `--apply`, which changes the config only through its
   promotion gate.
+- Backtest summaries now break returns down by day, week, month and year (count, mean, best,
+  worst, share of up periods, and the per-year returns), saved with every run.
+- The diversified core rebalances once when its mode changes (new targets), then returns to
+  its monthly schedule; before, a mode change waited for the next month.
+- Core weighting options: `core.weighting` (`inverse_vol`, the default, or `equal`) and
+  `core.redistribute_capped` (a fund's weight above the position cap goes to the other held
+  funds instead of cash; capped at 97% of the risk engine's limit). Both are off by default;
+  the position cap, settled-cash rule and Shariah gate are unchanged.
+- `core.weighting: "momentum"` weights funds by their six-month gain (a fund that fell gets
+  none; if nothing rose, the core holds cash), and `core.crypto_max_weight` (up to 0.2) caps
+  each crypto symbol in the universe, so spot BTC/ETH can sit in the core as a small sleeve
+  (token screen and every other check unchanged).
+- `bot_backtest`: `--label` names a variant in `history.csv`, `--start` measures every run
+  over the same window, `--compare` ranks the latest run of each label into
+  `reports/backtests/comparison.md`, and mixed crypto/stock universes step once per day.
+  `--end` stops a run at a date, so a strategy can be chosen on one window and checked on a
+  later, held-out one.
+- `core.crypto_trend_filter`: crypto is held only above its 200-day average, in any mode.
+- Published traders' strategies as plan agents (`"agents"`): `turtle` (Turtle system 2,
+  55-day breakout), `golden_cross` (50/200-day average cross) and `rsi2` (Connors RSI(2) dip
+  inside an uptrend), each with an ATR stop and target; and a `top_momentum` core weighting
+  (dual momentum: equal weights in the `core.top_n` funds with the best nine-month gain).
+- The core rebalances once when its setup changes (mode, weighting, caps, trend filter or
+  universe), not only its mode.
+- `bot_backtest --compare` ranks runs by Sharpe and adds Calmar, a deflated Sharpe (every
+  strategy label counts as a trial) and a buy-and-hold benchmark (`--benchmark`, default SPUS)
+  measured over each run's own window. Stats come from the saved equity curves, so earlier
+  runs are scored too; `history.csv` is unchanged.
+- `bot_backtest --blend CORE BOTS` scores two saved runs held as separate accounts (no
+  rebalancing) at core/bots splits from 100/0 to 0/100, written to
+  `reports/backtests/blend_<core>_<bots>_<cash>.md`. Analysis only; no trading rule changes.
 
 ### Fixed
 

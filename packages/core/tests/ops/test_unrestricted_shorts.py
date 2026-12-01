@@ -142,7 +142,7 @@ def _unrestricted(tmp_path: Path, spec: ContractSpec | None = None, plans=None):
     trader = _trader(
         store,
         broker,
-        ShariahProfile.unrestricted_mode(),
+        ShariahProfile.unrestricted(),
         list(plans or []),
         Destination.SIM_PAPER,
     )

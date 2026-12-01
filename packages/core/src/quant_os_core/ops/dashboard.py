@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from quant_os_core.ops import analytics, calculators, i18n, rulebook
+from quant_os_core.ops import analytics, backtest_views, calculators, i18n, rulebook
 from quant_os_core.ops.dashboard_page import PAGE
 from quant_os_core.ops.fx import FxService, FxUnavailable
 from quant_os_core.ops.journal import Journal
@@ -133,6 +133,7 @@ def snapshot(store: StateStore) -> dict[str, Any]:
             for p in store.pending()
         ],
         "closed": closed[:30],
+        "breakdown": backtest_views.trade_breakdown(store.recent("closed_trades", 100_000)),
         "win_rate": wins / len(closed) if closed else None,
         "blocked_by": dict(blocked.most_common()),
         "decisions": decisions[:30],
@@ -150,11 +151,13 @@ def make_handler(
     knowledge_dir: Path = Path("docs/knowledge"),
     ask: Ask | None = None,
     config_path: Path | None = None,
+    backtests_dir: Path = Path("reports/backtests"),
 ) -> type[BaseHTTPRequestHandler]:
     """Request handler class. ``fx`` defaults to rates cached next to the state database
     (``<state dir>/fx_rates.json``); ``ask`` defaults to ``knowledge_asker(knowledge_dir)``.
     ``config_path`` (the paper config) supplies each fund's non-compliant revenue ratio for
-    purification; the settings JSON is written next to it (or next to the state database)."""
+    purification; the settings JSON is written next to it (or next to the state database).
+    ``backtests_dir`` is where ``ops.bot_backtest`` saves runs; the page only reads it."""
 
     rates = fx or FxService(cache_path=Path(store.path).parent / "fx_rates.json")
     answer = ask or knowledge_asker(knowledge_dir)
@@ -247,6 +250,15 @@ def make_handler(
                 self._json(200, rulebook.as_json((query.get("lang") or ["en"])[0]))
             elif url.path == "/api/settings":
                 self._json(200, settings.describe())
+            elif url.path == "/api/backtests":
+                self._json(200, backtest_views.list_runs(backtests_dir))
+            elif url.path == "/api/backtests/run":
+                try:
+                    run = backtest_views.load_run(backtests_dir, (query.get("id") or [""])[0])
+                except backtest_views.RunNotFound:
+                    self._json(404, {"error": "no such backtest run"})
+                else:
+                    self._json(200, run)
             elif url.path == "/api/journal":
                 self._json(
                     200,
@@ -573,6 +585,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8780)
     parser.add_argument("--data", type=Path, default=Path("data/ohlc"), help="OHLC CSV folder")
     parser.add_argument(
+        "--backtests",
+        type=Path,
+        default=Path("reports/backtests"),
+        help="folder where ops.bot_backtest saves runs",
+    )
+    parser.add_argument(
         "--config", type=Path, default=None, help="paper config (fund financials, settings file)"
     )
     args = parser.parse_args(argv)
@@ -591,8 +609,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     httpd = ThreadingHTTPServer(
         ("127.0.0.1", args.port),
-        make_handler(StateStore(args.state), token, args.data, config_path=args.config),
+        make_handler(
+            StateStore(args.state),
+            token,
+            args.data,
+            config_path=args.config,
+            backtests_dir=args.backtests,
+        ),
     )
+    # Read every saved backtest once in the background, so the first visit to the tab is fast.
+    threading.Thread(target=backtest_views.list_runs, args=(args.backtests,), daemon=True).start()
     print(f"dashboard on http://127.0.0.1:{args.port}", file=sys.stderr)
     try:
         httpd.serve_forever()

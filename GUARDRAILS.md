@@ -1,8 +1,8 @@
 # Guardrails
 
 Hard limits. No agent, language model, configuration file, environment variable or chat
-instruction can relax them. Changing one needs a code change, a test, a written reason in
-`CHANGELOG.md` and, for Shariah rules, a scholar's written sign-off.
+instruction can relax them, except the owner-selected modes recorded below. Changing one
+needs a code change, a test, a written reason in `CHANGELOG.md` and, for Shariah rules, a scholar's written sign-off.
 
 ## Shariah (enforced by `quant_os_core.shariah`)
 
@@ -82,7 +82,7 @@ leveraged or derivative tokens stay blocked; each mode keeps its own state file
 never mix with conventional trades; the dashboard shows the mode and a conventional start
 sends a warning alert. The local web terminal's paper API stays halal only.
 
-### Unrestricted mode (owner decision, 24 Nov 2026)
+### Unrestricted mode (owner decisions, 24 Nov and 1 Dec 2026)
 
 The owner asked for derivatives, short selling and margin in backtests and paper trading, to
 compare strategies on every market. `shariah_mode` = `unrestricted` (third value, alongside
@@ -90,12 +90,15 @@ compare strategies on every market. `shariah_mode` = `unrestricted` (third value
 halal**, makes no claim to be, and needs no scholar sign-off. The halal rules above are
 unchanged.
 
-- **What it allows:** every instrument type and asset class (futures, perpetuals, options,
-  CFDs, forex), short selling, margin and financing, funding, borrow and roll costs.
-- **Paper and backtest only.** Every unrestricted order goes to the simulated broker
-  (`execution/sim_derivatives.py`: signed positions, margin, funding, financing, borrow,
-  roll and expiry, liquidation). Alpaca is never used for unrestricted orders. The loop
-  refuses to start in this mode while live trading is enabled.
+- **What it allows:** every instrument type and asset class (futures, forwards, perpetuals,
+  options, CFDs, forex, leveraged tokens), short selling, margin and financing, funding,
+  borrow and roll costs. No screening data is needed. R14 (licensed venue) still applies.
+- **Paper and backtest only, never live** (owner decision, 1 Dec 2026: "not live for now").
+  Every unrestricted order goes to the simulated broker (`execution/sim_derivatives.py`:
+  signed positions, margin, funding, financing, borrow, roll and expiry, liquidation).
+  Alpaca is never used for unrestricted orders. The loop refuses to start in this mode while
+  live trading is enabled, and `ShariahProfile.unrestricted()` itself refuses to build while
+  live trading is enabled. No key, environment variable or setting enables it live.
 - **Two walls against live, independent of each other:**
   1. The Shariah gate allows unrestricted orders only when the order's destination is not
      live. On a live destination the unrestricted profile behaves like conventional mode
@@ -105,12 +108,13 @@ unchanged.
      order. No setting, config, environment variable or agent turns it off.
 - **Separate record:** state file `state/trading.unrestricted.db`. Unrestricted trades never
   touch `trading.db`, zakat, purification or the halal track record. Switching into or out of
-  the mode needs the other mode flat.
+  the mode needs the other modes flat.
 - **Risk limits (rules 8 and 10 do not apply here):** leverage cap `unrestricted.max_leverage`,
-  default 2.0, hard ceiling 5.0 in code. Settings can only tighten the config value, never
-  raise it. A position is capped at 20% of equity on absolute notional exposure (long or
-  short). Risk per trade stays 1% of equity (0.5% for day trading). Rules 9, 11, 12 and 13
-  stay in force; daily-loss and drawdown locks use marked-to-market equity.
+  default 2.0, hard ceiling 4.0 in code (the Reg T intraday ceiling). Settings can only
+  tighten the config value, never raise it. A position is capped at 20% of equity on
+  absolute notional exposure (long or short). Risk per trade stays 1% of equity (0.5% for
+  day trading). Rules 9, 11, 12 and 13 stay in force; daily-loss and drawdown locks use
+  marked-to-market equity.
 - **Tradable symbols:** only contracts in `config/contracts.json` with price data and a unit
   multiplier. Today that is BTC-PERP and SPY. The rest are listed but refused (see
   `docs/RUNBOOK.md`).
@@ -135,6 +139,12 @@ relaxes them on a live destination.
     go to the agent board (tasks, reports, paper proposals). Over HTTP it requires a 32+
     character token; expose it only through HTTPS, and rotate the token if a URL leaks.
 17. Live trading requires the two-key production interlock; adapters ship disabled.
+    17a. Unrestricted mode is paper and backtest only (owner decision, 1 Dec 2026: "not live
+    for now"). No extra key lifts that; see "Unrestricted mode" above.
+    17b. On-chain (DEX) execution, halal and conventional modes only: simulated swaps against
+    quoted pools by default; signing a real transaction needs the rule 17 interlock and a
+    wallet key from the environment or a secrets manager (rule 18). Unrestricted mode never
+    signs. Rule 16 is unchanged: the MCP server never signs, places or cancels live orders.
 18. Secrets come from environment variables or a secrets manager, never from files in the repo.
 
 ## Disclaimer

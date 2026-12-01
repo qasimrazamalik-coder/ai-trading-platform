@@ -15,7 +15,7 @@ import math
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -40,7 +40,13 @@ from quant_os_core.ops.core_loop import CoreRebalancer
 from quant_os_core.ops.ledger import Ledger
 from quant_os_core.ops.paper_loop import PaperTrader, UniverseItem
 from quant_os_core.ops.resilience import CircuitBreaker, retry
-from quant_os_core.ops.signals import CoreTrendSignal, DonchianBreakout, ForecastBreakout
+from quant_os_core.ops.signals import (
+    CoreTrendSignal,
+    DonchianBreakout,
+    EnsembleVoteSignal,
+    ForecastBreakout,
+    VolTargetTrendSignal,
+)
 from quant_os_core.ops.state import StateStore
 from quant_os_core.ops.watchdogs import default_watchdogs
 from quant_os_core.risk_engine import RiskEngine, RiskLimits, default_protections
@@ -107,13 +113,42 @@ def _signal(config: dict[str, Any], policy: PlanPolicy | None = None) -> Any:
 
     if config.get("strategy") == "core":  # trade-plan mode of the diversified core
         return CoreTrendSignal()
-    breakout = ForecastBreakout() if config.get("signal") == "forecast" else DonchianBreakout()
+    signals: dict[str, Any] = {
+        "donchian": DonchianBreakout,
+        "breakout": DonchianBreakout,
+        "forecast": ForecastBreakout,
+        "ensemble": EnsembleVoteSignal,  # matrix challenger, conventional ETFs
+        "vol_target": VolTargetTrendSignal,  # matrix challenger, halal ETFs
+    }
+    choice = str(config.get("signal", "donchian"))
+    if choice not in signals:
+        raise ValueError(f"unknown signal {choice!r}; choose from {sorted(signals)}")
+    breakout = signals[choice]()
+    needed = {"ensemble": 300, "vol_target": 400}.get(choice, 0)  # calendar days of bars
+    if needed and int(config.get("lookback_days", 150)) < needed:
+        raise ValueError(
+            f"signal {choice!r} needs lookback_days >= {needed} (it reads 202-272 bars)"
+        )
     primary: Any = breakout
     names = config.get("agents")
     if names:  # strategy agents; every plan still goes through the entry pipeline
-        from quant_os_core.agents.strategy_agents import AgentCrew, DcaAgent, GridAgent
+        from quant_os_core.agents.strategy_agents import (
+            AgentCrew,
+            DcaAgent,
+            GoldenCross,
+            GridAgent,
+            Rsi2Pullback,
+            TurtleBreakout,
+        )
 
-        known: dict[str, Any] = {"breakout": breakout, "grid": GridAgent(), "dca": DcaAgent()}
+        known: dict[str, Any] = {
+            "breakout": breakout,
+            "grid": GridAgent(),
+            "dca": DcaAgent(),
+            "turtle": TurtleBreakout(),
+            "golden_cross": GoldenCross(),
+            "rsi2": Rsi2Pullback(),
+        }
         unknown = [n for n in names if n not in known]
         if unknown:
             raise ValueError(f"unknown agents {unknown}; choose from {sorted(known)}")
@@ -145,7 +180,7 @@ def state_path(config: dict[str, Any], mode: str | None = None) -> Path:
 
     base = Path(config.get("state", "state/trading.db"))
     chosen = mode or shariah_mode(config)
-    if chosen != "halal":
+    if chosen != "halal":  # each non-halal mode keeps its own file
         return base.with_name(f"{base.stem}.{chosen}{base.suffix}")
     return base
 
@@ -260,7 +295,7 @@ def check_mode_switch(config: dict[str, Any]) -> None:
                 waiting.append(f"{book_orders} simulated order(s)")
         if held or waiting:
             raise SystemExit(
-                f"cannot start in {mode} mode: {other_mode} mode still holds "
+                f"cannot start in {mode} mode: the {other_mode} mode still holds "
                 f"{held or 'nothing'} and has open orders for {waiting or 'nothing'} "
                 f"({other}). Close them in that mode first, or switch shariah_mode back."
             )
@@ -276,7 +311,7 @@ def _profile(config: dict[str, Any]) -> ShariahProfile:
     if shariah_mode(config) == "conventional":
         return ShariahProfile.conventional()
     if shariah_mode(config) == "unrestricted":
-        return ShariahProfile.unrestricted_mode()
+        return ShariahProfile.unrestricted()  # refuses itself when live trading is on
 
     approved: set[str] = set()
     for entry in config.get("owner_approved_funds") or []:
@@ -290,26 +325,35 @@ def _profile(config: dict[str, Any]) -> ShariahProfile:
 
 
 def unrestricted_max_leverage(config: dict[str, Any]) -> Decimal:
-    """``unrestricted.max_leverage``: the one value the broker and the risk limits both use."""
+    """The one leverage value the broker and the risk limits both use in unrestricted mode.
 
-    unrestricted = config.get("unrestricted") or {}
-    raw = unrestricted.get("max_leverage", UNRESTRICTED_DEFAULT_LEVERAGE)
-    try:
-        if isinstance(raw, bool) or raw is None:
-            raise InvalidOperation
-        value = Decimal(str(raw).strip())
-        if not value.is_finite():
-            raise InvalidOperation
-    except InvalidOperation:
-        raise ValueError(f"unrestricted.max_leverage must be a number, got {raw!r}") from None
-    return value
+    Read from ``unrestricted.max_leverage`` or the top-level ``max_leverage``; when both are
+    set the lower one wins. Default 2.0; ``unrestricted_risk_limits`` and the simulated broker
+    refuse anything above ``MAX_LEVERAGE_CEILING`` (4.0).
+    """
+
+    nested = config.get("unrestricted") or {}
+    found = [where["max_leverage"] for where in (nested, config) if "max_leverage" in where]
+    values: list[Decimal] = []
+    for raw in found or [UNRESTRICTED_DEFAULT_LEVERAGE]:
+        try:
+            if isinstance(raw, bool) or raw is None:
+                raise InvalidOperation
+            value = Decimal(str(raw).strip())
+            if not value.is_finite():
+                raise InvalidOperation
+        except InvalidOperation:
+            raise ValueError(f"unrestricted.max_leverage must be a number, got {raw!r}") from None
+        values.append(value)
+    return min(values)
 
 
 def _risk_limits(config: dict[str, Any]) -> RiskLimits:
-    """Halal risk limits, tightened (never loosened) by the owner's settings.
+    """Mode risk limits, tightened (never loosened) by the owner's settings.
 
     Unrestricted mode swaps in ``unrestricted_risk_limits`` (leverage from
-    ``unrestricted.max_leverage``, shorts allowed); halal and conventional are unchanged.
+    ``unrestricted_max_leverage``: default 2.0, at most 4.0; shorts allowed); halal and
+    conventional are unchanged.
     """
 
     base = halal_risk_limits()
@@ -336,6 +380,9 @@ def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
 
     ``SettingsStore`` already rejects locked keys and anything outside its tighten-only
     ranges; ``build_trader`` applies the risk numbers with ``min`` as a second guard.
+    The one loosening choice is ``shariah_mode: "unrestricted"`` (owner decision, GUARDRAILS):
+    it allows shorts and leverage up to the config's ``unrestricted.max_leverage``; the panel's
+    ``unrestricted.max_leverage`` can only lower that value.
     """
 
     if not path.exists():
@@ -393,6 +440,29 @@ def _alerts(config: dict[str, Any], store: StateStore) -> AlertSink:
 Trader = PaperTrader | CoreRebalancer
 
 
+def _crypto_caps(config: dict[str, Any], value: Any) -> dict[str, float]:
+    if value is None:
+        return {}
+    cap = float(value)
+    if not 0 < cap <= 0.2:
+        raise ValueError("core.crypto_max_weight must be in (0, 0.2]")
+    return {
+        str(row["symbol"]): cap
+        for row in config.get("universe") or []
+        if row.get("asset_class") == "crypto"
+    }
+
+
+def _weighting(value: Any) -> str:
+    """Fail at startup on a bad ``core.weighting``, not silently at every rebalance."""
+
+    from quant_os_core.strategies.diversified_core import WEIGHTINGS
+
+    if value not in WEIGHTINGS:
+        raise ValueError(f"core.weighting must be one of {WEIGHTINGS}, got {value!r}")
+    return str(value)
+
+
 def _target_vol(value: Any) -> float | None:
     """Fail at startup on a bad ``core.target_vol``, not silently at every rebalance."""
 
@@ -435,7 +505,7 @@ def _paper_broker(
     """Alpaca paper for halal and conventional; the simulated book for unrestricted.
 
     The simulated book is saved in the unrestricted state file, so a restart resumes it.
-    ``unrestricted.max_leverage`` defaults to 2.0; the broker refuses anything above 5.0.
+    ``unrestricted.max_leverage`` defaults to 2.0; the broker refuses anything above 4.0.
     """
 
     if shariah_mode(config) == "unrestricted":
@@ -470,6 +540,27 @@ def _core_rebalancer(
         alerts=_alerts(config, store),
         mode=CoreMode(core.get("mode", "defensive")),
         target_vol=_target_vol(core.get("target_vol")),
+        weighting=_weighting(core.get("weighting", "inverse_vol")),
+        top_n=int(core.get("top_n", 5)),
+        # "redistribute_capped": weights above the position cap go to the other funds, not
+        # cash; capped a little under the risk engine's limit so price moves stay inside it.
+        max_weight=(
+            float(_risk_limits(config).max_position_fraction) * 0.97
+            if core.get("redistribute_capped")
+            else None
+        ),
+        # "crypto_max_weight": each crypto symbol's own cap, a small sleeve beside the funds.
+        symbol_caps=_crypto_caps(config, core.get("crypto_max_weight")),
+        # "crypto_trend_filter": crypto is held only above its 200-day average, in any mode.
+        trend_filter_symbols=(
+            frozenset(
+                str(row["symbol"])
+                for row in config.get("universe") or []
+                if row.get("asset_class") == "crypto"
+            )
+            if core.get("crypto_trend_filter")
+            else frozenset()
+        ),
         band=Decimal(str(core.get("band", "0.02"))),
         min_notional=Decimal(str(core.get("min_notional", "1.00"))),
         ledger=Ledger(state_path(config)),
@@ -655,20 +746,92 @@ def refuse_unrestricted_if_live(config: dict[str, Any]) -> None:
         )
 
 
+EXIT_REFUSED = 3  # a deliberate start-up refusal (mode switch, bad config), not a crash
+
+LAST_STEP_KEY = "loop.last_step_at"
+NEXT_STEP_KEY = "loop.next_step_at"
+
+
+def stop_file_for(config_path: Path) -> Path:
+    """The file whose appearance asks the loop to stop (Windows has no SIGTERM)."""
+
+    return resolved_state(config_path).parent / f"{config_path.stem}.stop"
+
+
+def wait_or_stop(
+    seconds: float,
+    stop_file: Path,
+    *,
+    poll: float = 5.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Wait ``seconds``, checking for the stop file; True (and the file deleted) if it showed."""
+
+    def stopped() -> bool:
+        if stop_file.exists():
+            stop_file.unlink(missing_ok=True)
+            return True
+        return False
+
+    if stopped():
+        return True
+    remaining = seconds
+    while remaining > 0:
+        chunk = min(poll, remaining)
+        sleep(chunk)
+        remaining -= chunk
+        if stopped():
+            return True
+    return False
+
+
+def _stored_time(store: StateStore, key: str) -> datetime | None:
+    raw = store.get_value(key)
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def due_now(store: StateStore, now: datetime, interval: timedelta) -> bool:
+    """True when no step has run yet, or the last one is at least ``interval`` old."""
+
+    last = _stored_time(store, LAST_STEP_KEY)
+    return last is None or now - last >= interval
+
+
+def _record_step(store: StateStore, now: datetime, interval: timedelta) -> None:
+    store.set_value(LAST_STEP_KEY, now.astimezone(UTC).isoformat())
+    store.set_value(NEXT_STEP_KEY, (now.astimezone(UTC) + interval).isoformat())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Quant OS paper-trading loop (Alpaca paper)")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--once", action="store_true", help="run one step and exit")
     args = parser.parse_args(argv)
-    raw = json.loads(args.config.read_text("utf-8"))
-    from quant_os_core.ops.settings_store import settings_path_for
+    try:
+        try:
+            raw = json.loads(args.config.read_text("utf-8"))
+            from quant_os_core.ops.settings_store import settings_path_for
 
-    raw = apply_settings(
-        raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
-    )
-    refuse_unrestricted_if_live(raw)
-    trader, config = build_trader(raw)
-    check_account_owner(config, owner_check_broker(config, trader))
+            raw = apply_settings(
+                raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
+            )
+            refuse_unrestricted_if_live(raw)  # unrestricted never runs live (owner, 1 Dec 2026)
+            trader, config = build_trader(raw)
+        except ValueError as exc:  # config problems only; broker errors below must crash
+            print(f"invalid config: {exc}", file=sys.stderr)
+            return EXIT_REFUSED
+        check_account_owner(config, owner_check_broker(config, trader))
+    except SystemExit as exc:
+        if not isinstance(exc.code, str):
+            raise
+        print(exc.code, file=sys.stderr)
+        return EXIT_REFUSED
     if shariah_mode(config) == "unrestricted":
         trader.alerts.send(
             "warning",
@@ -685,27 +848,36 @@ def main(argv: list[str] | None = None) -> int:
             f"(state file {state_path(config)})",
         )
     timeframe = str(config.get("timeframe", "1Day"))
-    interval = int(config.get("interval_minutes", 1440))
+    interval = timedelta(minutes=int(config.get("interval_minutes", 1440)))
     lookback = int(config.get("lookback_days", 150))
     data_breaker = CircuitBreaker("market-data", failure_threshold=3)
+    stop_file = stop_file_for(args.config)
     trader.store.log("info", "loop", f"started: {len(trader.universe)} symbols, {timeframe}")
     while True:
-        try:
-            now = datetime.now(UTC)
-            bars = fetch_bars(trader, timeframe, lookback, data_breaker, config.get("bars_csv"))
-            feed_marks(trader, bars)
-            report = trader.step(now, bars)
-            print(
-                f"{now:%Y-%m-%d %H:%M} entries={report.entries_submitted} fills={report.fills} "
-                f"exits={report.exits} blocked={report.blocked} issues={len(report.issues)}",
-                file=sys.stderr,
-            )
-        except Exception as exc:  # keep the loop alive; the next step fails closed if needed
-            trader.store.log("critical", "loop", f"step crashed: {exc!r}")
-            trader.alerts.send("critical", "loop step crashed", repr(exc))
+        now = datetime.now(UTC)
+        # --once always steps; the loop skips the step after a restart inside the interval
+        if args.once or due_now(trader.store, now, interval):
+            try:
+                bars = fetch_bars(trader, timeframe, lookback, data_breaker, config.get("bars_csv"))
+                feed_marks(trader, bars)
+                report = trader.step(now, bars)
+                print(
+                    f"{now:%Y-%m-%d %H:%M} entries={report.entries_submitted} "
+                    f"fills={report.fills} exits={report.exits} blocked={report.blocked} "
+                    f"issues={len(report.issues)}",
+                    file=sys.stderr,
+                )
+            except Exception as exc:  # keep the loop alive; the next step fails closed if needed
+                trader.store.log("critical", "loop", f"step crashed: {exc!r}")
+                trader.alerts.send("critical", "loop step crashed", repr(exc))
+            _record_step(trader.store, now, interval)
         if args.once:
             return 0
-        time.sleep(interval * 60)
+        last = _stored_time(trader.store, LAST_STEP_KEY) or now
+        wait = max(0.0, (last + interval - datetime.now(UTC)).total_seconds())
+        if wait_or_stop(wait, stop_file):
+            trader.store.log("info", "loop", "stop requested")
+            return 0
 
 
 if __name__ == "__main__":

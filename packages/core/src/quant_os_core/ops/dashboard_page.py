@@ -68,12 +68,18 @@ textarea{font:inherit;padding:7px 10px;border-radius:var(--r);border:1px solid v
 .multi{display:flex;flex-wrap:wrap;gap:4px 12px}.multi label{display:flex;gap:4px;align-items:center;font-size:13px}
 .rule{padding:12px 0;border-bottom:1px solid var(--line)}.rule:last-child{border-bottom:0}.rule p{margin:4px 0}.rule code{font-size:12px}
 .btbar{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.btbar label{display:grid;gap:3px;font-size:13px;color:var(--soft)}.btbar input{width:110px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;margin-bottom:20px}.grid2 .panel{margin:0}
+.bars{display:grid;gap:7px}.brow{display:grid;grid-template-columns:minmax(64px,140px) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13px}.brow>span:first-child{overflow-wrap:anywhere}
+.btrack{height:10px;background:var(--bg);border-radius:3px;overflow:hidden}.bfill{display:block;height:100%;background:var(--act);border-radius:3px}.bfill.pos{background:var(--up)}.bfill.neg{background:var(--down)}
+.link{background:none;border:0;padding:0;font:inherit;color:var(--act);cursor:pointer;text-decoration:underline;text-underline-offset:2px;text-align:start}
+tr[aria-current=true] td{background:var(--bg)}td>bdi.n{white-space:nowrap}
 footer{color:var(--soft);font-size:13px;border-top:1px solid var(--line);padding-top:12px;margin-top:8px;max-width:75ch}
 @media (max-width:760px){.app{grid-template-columns:minmax(0,1fr)}nav{position:static;height:auto;border-inline-end:0;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px;align-items:center}nav h1,nav p{width:100%}nav p{margin-bottom:8px}nav button{width:auto}nav button[aria-current=page],[dir=rtl] nav button[aria-current=page]{box-shadow:inset 0 -3px 0 var(--act)}.prefs{width:100%;grid-template-columns:1fr 1fr;margin-top:8px}#rate{grid-column:1/-1}.chart{height:260px}.set{grid-template-columns:minmax(0,1fr)}.btbar input{width:96px}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
 </style></head><body><div class="app">
 <nav aria-label="Sections" data-ia="nav_label"><h1 data-i="app_title">Halal Desk</h1><p id="mode">Paper trading</p><p id="banner" class="banner" role="status" data-i="banner_unrestricted" hidden>Unrestricted — not halal, paper only</p>
 <button data-tab="overview" aria-current="page" data-i="tab_overview">Overview</button>
+<button data-tab="backtests" data-i="tab_backtests">Backtests</button>
 <button data-tab="charts" data-i="tab_charts">Charts</button>
 <button data-tab="depth" data-i="tab_depth">Order book</button>
 <button data-tab="quant" data-i="tab_quant">Quant metrics</button>
@@ -94,10 +100,28 @@ footer{color:var(--soft);font-size:13px;border-top:1px solid var(--line);padding
 <div class="panel"><h3 data-i="h_ladder">Where trade ideas stop</h3><p class="lede" data-i="lede_ladder">Every idea passes these checks in order. A number is how many ideas each check stopped.</p><div class="ladder" id="ladder"></div></div>
 <div class="panel"><h3 data-i="h_equity">Equity</h3><div class="chart" id="eq"></div><h3 style="margin-top:14px" data-i="h_drawdown">Drawdown from the last high</h3><div class="chart sm" id="dd"></div></div>
 <div class="panel"><h3 data-i="h_positions">Open positions</h3><div id="positions" class="scroll"></div></div>
+<div class="grid2"><div class="panel"><h3 data-i="h_by_symbol">Results by symbol</h3><div id="psym" class="scroll"></div></div>
+<div class="panel"><h3 data-i="h_by_reason">How trades ended</h3><div id="preason"></div></div>
+<div class="panel"><h3 data-i="h_dist">Spread of trade results</h3><div id="pdist"></div></div></div>
+<div class="panel"><h3 data-i="h_closed_trades">Closed trades</h3><div id="pclosed" class="scroll"></div></div>
 <div class="panel"><h3 data-i="h_events">Recent events</h3><div id="events" class="scroll"></div></div>
 <div class="panel"><h3 data-i="h_kill">Kill switch</h3><p class="lede" data-i="lede_kill">Stops all new trades and closes open positions on the next step. Needs your dashboard token.</p>
 <div class="toolbar"><input id="tok" class="btn tok" type="password" placeholder="Dashboard token" aria-label="Dashboard token" data-ip="token_ph" autocomplete="off">
 <button class="btn danger" id="kill" data-i="btn_kill_on">Turn kill switch on</button><button class="btn" id="unkill" data-i="btn_kill_off">Turn kill switch off</button><span id="ks"></span></div></div>
+</section>
+
+<section id="backtests" hidden><h2 data-i="h_backtests">Backtests</h2><p class="lede" data-ih="lede_backtests_html">Runs saved by <code>ops.bot_backtest</code> in <code>reports/backtests</code>. A new run shows up here by itself within 20 seconds.</p>
+<div class="toolbar"><label for="bsel" data-i="run_label">Run</label><select id="bsel" class="grow"></select><label class="check"><input type="checkbox" id="bfollow" checked><span data-i="follow_newest">Follow the newest run</span></label><span id="bstat" class="muted" aria-live="polite"></span></div>
+<div class="kpis" id="bkpis"></div>
+<div class="panel"><h3 data-i="h_equity">Equity</h3><div class="chart" id="beq"></div><h3 style="margin-top:14px" data-i="h_drawdown">Drawdown from the last high</h3><div class="chart sm" id="bdd"></div></div>
+<div class="panel"><h3 data-i="h_monthly">Monthly returns</h3><div class="chart sm" id="bmon"></div><div id="byear" class="scroll" style="margin-top:12px"></div></div>
+<div class="grid2"><div class="panel"><h3 data-i="h_by_symbol">Results by symbol</h3><div id="bsym" class="scroll"></div></div>
+<div class="panel"><h3 data-i="h_by_reason">How trades ended</h3><div id="breason"></div></div>
+<div class="panel"><h3 data-i="h_dist">Spread of trade results</h3><div id="bdist"></div></div>
+<div class="panel"><h3 data-i="h_vs_hold">Against buy and hold</h3><div id="bhold"></div></div></div>
+<div class="panel"><h3 data-i="h_ladder">Where trade ideas stop</h3><div class="ladder" id="bladder"></div></div>
+<div class="panel"><h3 data-i="h_closed_trades">Closed trades</h3><div id="btrades" class="scroll"></div></div>
+<div class="panel"><h3 data-i="h_all_runs">All runs</h3><div id="bruns" class="scroll"></div></div>
 </section>
 
 <section id="charts" hidden><h2 data-i="h_charts">Charts</h2><p class="lede" data-ih="lede_charts_html">Daily bars from the <code>data/ohlc</code> folder, with 50 and 200-day averages, Bollinger bands (20 days, 2 deviations) and RSI (14).</p>
@@ -198,7 +222,7 @@ footer{color:var(--soft);font-size:13px;border-top:1px solid var(--line);padding
 <li data-ih="g7_html"><b>Run one step:</b> <code>.venv\\Scripts\\python -m quant_os_core.ops.run_paper --config paper_core.json --once</code>. Schedule it daily after the US close with Task Scheduler.</li>
 <li data-ih="g8_html"><b>Open this dashboard:</b> set <code>$env:QUANT_OS_DASHBOARD_TOKEN</code> to a long random string, then run <code>.venv\\Scripts\\python -m quant_os_core.ops.dashboard --state state\\core.db --data data\\ohlc</code>.</li>
 </ol>
-<div class="note" data-i="note_guide">Paper only. Live trading stays locked behind the two-key interlock. Futures, margin and short selling stay blocked.</div>
+<div class="note" data-i="note_guide">Paper only. Live trading stays locked behind the two-key interlock. Futures, margin and short selling stay blocked except in the unrestricted paper mode.</div>
 </section>
 <footer data-i="disclaimer">Educational paper-trading tool, not financial or religious advice. Ask a qualified scholar about zakat and purification for your own case.</footer>
 </main></div>
@@ -207,7 +231,7 @@ const $=id=>document.getElementById(id);const LC=window.LightweightCharts;
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const N=v=>`<bdi class="n">${esc(v)}</bdi>`;
-const pct=x=>x==null?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null?"\\u2013":Number(x).toFixed(2);
+const pct=x=>x==null||isNaN(x)?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null||x===""||isNaN(x)?"\\u2013":Number(x).toFixed(2);
 const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
 const EN={kpi_mode:"Mode",mode_halal:"Halal",mode_conventional:"Conventional (not halal)",mode_unrestricted:"Unrestricted (not halal)",kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
 let I={lang:"en",dir:"ltr",speech:"en-US",strings:{}};const t=(k,v)=>{let s=I.strings[k]??EN[k]??k;for(const n in v||{})s=s.split("{"+n+"}").join(v[n]);return s};
@@ -235,6 +259,7 @@ function state(s){last=s;
  }else if(!s.equity.length){$("eq").innerHTML=`<p class="empty">${esc(t("empty_equity"))}</p>`}else if(!LC)noLib("eq");
  const th=ks=>ks.map(x=>`<th>${esc(t(x))}</th>`).join("");
  $("positions").innerHTML=s.positions.length?`<table><thead><tr>${th(["th_symbol","th_side","th_quantity","th_entry","th_stop","th_value","th_since"])}</tr></thead><tbody>${s.positions.map(p=>`<tr><td>${N(p.symbol)}</td><td>${esc(t(p.direction==="short"?"side_short":"side_long"))}<br><small class="muted">${esc(t(p.extreme_kind==="low"?"extreme_low":"extreme_high"))} ${N(p.extreme)}</small></td><td>${N(p.quantity)}</td><td>${N(p.entry)}</td><td>${N(p.stop)}</td><td>${N(money(Number(p.quantity)*Number(p.entry)))}</td><td>${N(day(p.since))}</td></tr>`).join("")}</tbody></table>`:`<p class="empty">${esc(t("empty_positions"))}</p>`;
+ breakdown(s.breakdown,"psym","preason","pdist");$("pclosed").innerHTML=tradeTable(s.closed||[]);
  $("events").innerHTML=s.events.length?`<table><tbody>${s.events.slice(0,12).map(e=>`<tr><td>${N(String(e.time||"").slice(0,16))}</td><td>${esc(e.level)}</td><td dir="auto">${esc(e.message)}</td></tr>`).join("")}</tbody></table>`:`<p class="empty">${esc(t("empty_events"))}</p>`;
  $("qt").innerHTML=Object.entries(s.formulas||{}).map(([n,[f,why]])=>{const v=m[n];const pc=["total_return","cagr","volatility","max_drawdown","win_rate","expectancy"].includes(n);return `<tr><td>${esc(I.strings["m_"+n]||n.replace("_"," "))}</td><td>${N(pc?pct(v):num(v))}</td><td><code>${esc(f)}</code></td><td>${esc(I.strings["w_"+n]||why)}</td></tr>`}).join("");
 }
@@ -392,7 +417,7 @@ function ctl(s){const v=s.key in sdirty?sdirty[s.key]:s.value;const dis=s.locked
  return `<input id="${id}" data-k="${key}" value="${esc(v)}" dir="ltr"${s.kind==="text"?"":' inputmode="decimal"'} autocomplete="off"${dis}>${range}`}
 function drawSettings(){if(!sdata)return;const q=$("sq").value.trim().toLowerCase();
  $("slist").innerHTML=sdata.groups.map(g=>{const rows=sdata.settings.filter(s=>s.group===g&&(!q||[s.key,s.description,I.strings["s_"+s.key]||"",s.lock_reason].join(" ").toLowerCase().includes(q)));
-  if(!rows.length)return"";return `<div class="panel"><h3>${esc(t("sg_"+g))}</h3>${rows.map(s=>`<div class="set${s.locked?" locked":""}"><div><label for="s_${esc(s.key)}"><b>${esc(I.strings["s_"+s.key]||s.key)}</b></label><p dir="ltr">${esc(s.description)}</p>${s.locked?`<p class="lock">${LOCK}${esc(t("locked"))}: <span dir="ltr">${esc(s.lock_reason)}</span></p>`:""}<p class="muted"><code>${esc(s.key)}</code> · ${esc(t("default_fmt",{v:Array.isArray(s.default)?s.default.join(", "):String(s.default)}))}</p></div><div class="ctl">${ctl(s)}<span class="err" id="se_${esc(s.key)}"></span></div></div>`).join("")}</div>`}).join("")||`<p class="empty">${esc(t("no_match"))}</p>`;
+  if(!rows.length)return"";return `<div class="panel"><h3>${esc(t("sg_"+g))}</h3>${rows.map(s=>`<div class="set${s.locked?" locked":""}"><div><label for="s_${esc(s.key)}"><b>${esc(I.strings["s_"+s.key]||s.key)}</b></label><p dir="ltr">${esc(s.description)}</p>${s.locked?`<p class="lock">${LOCK}${esc(t("locked"))}: <span dir="ltr">${esc(s.lock_reason)}</span></p>`:""}<p class="muted"><code>${esc(s.key)}</code> \u00b7 ${esc(t("default_fmt",{v:Array.isArray(s.default)?s.default.join(", "):String(s.default)}))}</p></div><div class="ctl">${ctl(s)}<span class="err" id="se_${esc(s.key)}"></span></div></div>`).join("")}</div>`}).join("")||`<p class="empty">${esc(t("no_match"))}</p>`;
  document.querySelectorAll("#slist [data-k]").forEach(el=>el.onchange=()=>{const k=el.dataset.k;const s=sdata.settings.find(x=>x.key===k);
   if(s.kind==="bool")sdirty[k]=el.checked;else if(s.kind==="multi")sdirty[k]=[...document.querySelectorAll(`#slist [data-k="${k}"]:checked`)].map(x=>x.dataset.c);else sdirty[k]=el.value;$("smsg").textContent=t("unsaved")})}
 async function loadSettings(){try{const r=await fetch("/api/settings");if(r.ok){sdata=await r.json();drawSettings()}}catch(e){}}
@@ -403,6 +428,54 @@ $("ssave").onclick=async()=>{document.querySelectorAll("[id^=se_]").forEach(x=>x
 const LOADERS={journal:loadJournal,ledger:loadLedger,practice:()=>{if(!$("btsym").options.length)btSymbols();drawBt()},rules:loadRules,settings:loadSettings};
 document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>{const f=LOADERS[b.dataset.tab];if(f)f()}));
 
+/* ---- backtests and trade breakdowns ---- */
+const P=v=>{const x=parseFloat(String(v??"").replace("%",""));return isNaN(x)?null:x};
+const toneP=v=>{const x=P(v);return x==null?"":x>=0?"pos":"neg"};
+const xr=r=>I.strings["xr_"+r]||String(r||"").replace(/_/g," ");
+function barRows(items){const max=Math.max(0,...items.map(i=>Math.abs(i[1])))||1;
+ return `<div class="bars">${items.map(([l,v,txt,tn])=>`<div class="brow"><span dir="auto">${esc(l)}</span><span class="btrack"><span class="bfill ${tn||""}" style="width:${(Math.abs(v)/max*100).toFixed(1)}%"></span></span>${N(txt)}</div>`).join("")}</div>`}
+const edge=(lo,hi)=>lo==null?"< "+hi+"%":hi==null?"\u2265 "+lo+"%":lo+"% \u2026 "+hi+"%";
+function breakdown(b,sym,reason,dist){const none=`<p class="empty">${esc(t("empty_closed"))}</p>`;
+ if(!b||!b.trades){[sym,reason,dist].forEach(id=>$(id).innerHTML=none);return}
+ $(sym).innerHTML=tbl(["th_symbol","kpi_trades","kpi_win_rate","th_pnl","th_mean_return"],b.by_symbol.map(r=>`<tr><td>${N(r.symbol)}</td><td>${N(r.trades)}</td><td>${N(pct(r.win_rate))}</td><td class="${sign(r.pnl)}">${N(money(Number(r.pnl)))}</td><td class="${sign(r.mean_return)}">${N(pct(r.mean_return))}</td></tr>`));
+ $(reason).innerHTML=barRows(Object.entries(b.by_reason).map(([k,n])=>[xr(k),n,String(n),k==="stop_loss"?"neg":k==="take_profit"?"pos":""]));
+ $(dist).innerHTML=barRows(b.distribution.map(d=>[edge(d.lo,d.hi),d.count,String(d.count),d.hi!=null&&d.hi<=0?"neg":"pos"]))+`<p class="muted">${esc(t("dist_fmt",{wins:b.wins,losses:b.losses,avg_win:pct(b.avg_win),avg_loss:pct(b.avg_loss),net:money(Number(b.net_pnl))}))}</p>`}
+function tradeTable(rows){if(!rows.length)return `<p class="empty">${esc(t("empty_closed"))}</p>`;
+ return tbl(["th_closed_at","th_symbol","th_quantity","th_entry","th_exit","th_reason","th_return","th_pnl"],rows.map(x=>{const pl=[x.quantity,x.entry_price,x.exit_price].some(v=>v==null||v==="")?NaN:Number(x.quantity)*(Number(x.exit_price)-Number(x.entry_price))-Number(x.fees||0);
+  return `<tr><td>${N(ts(x.exit_time))}</td><td>${N(x.symbol)}</td><td>${N(x.quantity)}</td><td>${N(num(x.entry_price))}</td><td>${N(num(x.exit_price))}</td><td>${esc(xr(x.exit_reason))}</td><td class="${sign(x.profit_ratio)}">${N(pct(Number(x.profit_ratio)))}</td><td class="${isNaN(pl)?"":sign(pl)}">${N(isNaN(pl)?"\u2013":money(pl))}</td></tr>`}))}
+let bruns=[],bsel=null,bdata=null;
+const runLabel=r=>`${ts(r.run_at)} \u00b7 ${r.strategy} \u00b7 $${r.cash} \u00b7 ${r.total_return}`;
+function drawRuns(){$("bruns").innerHTML=bruns.length?tbl(["th_run","th_strategy","kpi_mode","th_cash","th_period","kpi_total_return","kpi_cagr","kpi_worst_drop","kpi_trades","kpi_win_rate"],bruns.slice(0,150).map(r=>`<tr${r.id===bsel?' aria-current="true"':""}><td><button class="link" data-run="${esc(r.id)}">${N(ts(r.run_at))}</button></td><td>${N(r.strategy)}</td><td>${esc(t(r.shariah_mode==="unrestricted"?"mode_unrestricted":r.shariah_mode==="conventional"?"mode_conventional":"mode_halal"))}</td><td>${N(money(Number(r.cash)))}</td><td>${N(r.start+" \u2192 "+r.end)}</td><td class="${toneP(r.total_return)}">${N(r.total_return)}</td><td class="${toneP(r.cagr)}">${N(r.cagr)}</td><td class="neg">${N(r.max_drawdown)}</td><td>${N(r.closed_trades)}</td><td>${N(r.win_rate)}</td></tr>`)):`<p class="empty">${esc(t("empty_runs"))}</p>`;
+ document.querySelectorAll("#bruns [data-run]").forEach(b=>b.onclick=()=>{$("bfollow").checked=false;$("bsel").value=b.dataset.run;loadRun(b.dataset.run)})}
+function fitB(){const go=()=>["beq","bdd","bmon"].forEach(id=>{if(made[id])made[id].c.timeScale().fitContent()});go();requestAnimationFrame(go);setTimeout(go,250)}
+function drop(id){if(made[id]){made[id].ro.disconnect();made[id].c.remove();delete made[id]}}
+function drawRun(){const d=bdata,ids=["beq","bdd","bmon"];
+ if(!d){$("bkpis").innerHTML="";ids.forEach(id=>{drop(id);$(id).innerHTML=`<p class="empty">${esc(t(bruns.length?"loading":"empty_runs"))}</p>`});["byear","bhold","bladder","btrades"].forEach(id=>$(id).innerHTML="");breakdown(null,"bsym","breason","bdist");return}
+ const s=d.summary,m=d.metrics||{},bd=d.breakdown||{};
+ $("bkpis").innerHTML=kpi([["kpi_final_equity",money(Number(s.final_equity))],["kpi_total_return",s.total_return,toneP(s.total_return)],["kpi_cagr",s.cagr,toneP(s.cagr)],["kpi_worst_drop",pct(m.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe)],["kpi_sortino",num(m.sortino)],["kpi_trades",String(s.closed_trades)],["kpi_win_rate",s.win_rate],["kpi_cautious_mean",s.cautious_mean_trade,toneP(s.cautious_mean_trade)],["kpi_profit_factor",num(bd.profit_factor)],["kpi_fees_paid",money(Number(bd.fees))],["th_period",s.start+" \u2192 "+s.end]]);
+ if(LC&&d.equity.length>1){const ce=mk("beq"),cd=mk("bdd"),cm=mk("bmon");[ce,cd,cm].forEach(c=>c.applyOptions({timeScale:{minBarSpacing:0.01}}));
+  ce.addAreaSeries({lineColor:css("--act"),topColor:"rgba(59,75,168,.25)",bottomColor:"rgba(59,75,168,0)"}).setData(dedupe(d.equity.map(([t,v])=>({time:t,value:v}))));
+  cd.addAreaSeries({lineColor:css("--down"),topColor:"rgba(180,68,46,0)",bottomColor:"rgba(180,68,46,.3)",invertFilledArea:true}).setData(dedupe(d.equity.map(([t],i)=>({time:t,value:d.drawdown[i]*100}))));
+  cm.addHistogramSeries({priceFormat:{type:"percent"},priceLineVisible:false}).setData(dedupe(d.monthly.map(r=>{const v=Number(r.return)*100;return {time:r.period+"-01",value:v,color:v>=0?css("--up"):css("--down")}})));
+  fitB()}
+ else{ids.forEach(id=>{drop(id);$(id).innerHTML=`<p class="empty">${esc(t(LC?"empty_equity":"no_lib"))}</p>`})}
+ $("byear").innerHTML=d.yearly.length?tbl(["th_year","kpi_total_return","th_end_equity"],d.yearly.map(y=>`<tr><td>${N(y.period)}</td><td class="${sign(y.return)}">${N(pct(Number(y.return)))}</td><td>${N(money(Number(y.equity)))}</td></tr>`)):"";
+ breakdown(bd,"bsym","breason","bdist");
+ const hold=[[t("this_bot"),P(s.total_return)??0,s.total_return,""],...Object.entries(s.buy_and_hold||{}).map(([k,v])=>[k,P(v)??0,v,toneP(v)])];
+ $("bhold").innerHTML=hold.length>1?barRows(hold)+`<p class="muted">${esc(t("hold_note"))}</p>`:`<p class="empty">${esc(t("empty_hold"))}</p>`;
+ const b=s.blocked||{};$("bladder").innerHTML=Object.keys(b).length?GATES.filter(g=>g in b).concat(Object.keys(b).filter(g=>!GATES.includes(g))).map(g=>`<div class="rung hit"><strong>${N(b[g])}</strong><small>${esc(I.strings["gate_"+g]||g)}</small></div>`).join(""):`<p class="empty">${esc(t("empty_blocked"))}</p>`;
+ $("btrades").innerHTML=tradeTable(d.trades)+(d.trades_total>d.trades.length?`<p class="muted">${esc(t("trades_shown",{shown:d.trades.length,total:d.trades_total}))}</p>`:"")}
+async function loadRun(id){bsel=id;drawRuns();let d=null;try{const r=await fetch("/api/backtests/run?id="+encodeURIComponent(id));if(r.ok)d=await r.json();else $("bstat").textContent=t("bt_unavailable")}catch(e){$("bstat").textContent=t("bt_unavailable")}
+ if(id!==bsel)return;bdata=d;drawRun()}
+async function loadRuns(){try{const r=await fetch("/api/backtests");if(!r.ok)throw 0;bruns=await r.json()}catch(e){$("bstat").textContent=t("bt_unavailable");return}
+ const keep=$("bsel").value;$("bsel").innerHTML=bruns.length?bruns.map(x=>`<option value="${esc(x.id)}">${esc(runLabel(x))}</option>`).join(""):`<option value="">${esc(t("empty_runs"))}</option>`;
+ const want=bruns.length?($("bfollow").checked||!bruns.some(x=>x.id===keep)?bruns[0].id:keep):null;if(want)$("bsel").value=want;
+ $("bstat").textContent=t("updated_at",{time:new Date().toLocaleTimeString(locale())});
+ if(!want){bsel=null;bdata=null;drawRuns();drawRun()}else if(want!==bsel||!bdata||!bdata.equity.length)await loadRun(want);else drawRuns()}
+$("bsel").onchange=()=>{if(!$("bsel").value)return;$("bfollow").checked=false;loadRun($("bsel").value)};
+$("bfollow").onchange=()=>{if($("bfollow").checked)loadRuns()};
+LOADERS.backtests=()=>loadRuns().then(()=>{if(bdata){drawRuns();drawRun()}});setInterval(()=>{if(!$("backtests").hidden)loadRuns()},20000);
+
 /* ---- language ---- */
 function apply(){const h=document.documentElement;h.lang=I.lang;h.dir=I.dir;document.title=t("app_title");
  document.querySelectorAll("[data-i]").forEach(el=>{if(I.strings[el.dataset.i]!=null)el.textContent=I.strings[el.dataset.i]});
@@ -410,7 +483,7 @@ function apply(){const h=document.documentElement;h.lang=I.lang;h.dir=I.dir;docu
  document.querySelectorAll("[data-ip]").forEach(el=>{el.placeholder=t(el.dataset.ip);el.setAttribute("aria-label",t(el.dataset.ip))});
  document.querySelectorAll("[data-ia]").forEach(el=>el.setAttribute("aria-label",t(el.dataset.ia)));
  listening(!!rec);rateLine();Object.keys(results).forEach(renderOut);if(last)state(last);
- drawJournal();drawLedger();drawBt();if(rdata)loadRules();drawSettings()}
+ drawJournal();drawLedger();drawBt();if(rdata)loadRules();drawSettings();if(bsel&&!$("backtests").hidden){drawRuns();drawRun()}}
 async function setLang(code){try{const r=await fetch("/api/i18n?lang="+encodeURIComponent(code));if(r.ok)I=await r.json()}catch(e){}
  $("lang").value=I.lang;store.set("qos.lang",I.lang);apply()}
 $("lang").onchange=()=>setLang($("lang").value);

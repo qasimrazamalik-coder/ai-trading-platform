@@ -179,7 +179,7 @@ SETTINGS: tuple[Setting, ...] = (
         "number",
         UNRESTRICTED_DEFAULT_LEVERAGE,
         "Gross and net leverage cap in unrestricted mode only (simulated paper book, never "
-        "live). Halal and conventional stay at 1.0. Hard ceiling 5.0 in code. Applies at the "
+        "live). Halal and conventional stay at 1.0. Hard ceiling 4.0 in code. Applies at the "
         "next start.",
         Decimal("1"),
         MAX_LEVERAGE_CEILING,
@@ -254,9 +254,10 @@ SETTINGS: tuple[Setting, ...] = (
         "signals",
         "choice",
         "donchian",
-        "Entry signal for the trade-plan loop: Donchian breakout or the volatility-forecast "
-        "breakout.",
-        choices=("donchian", "forecast"),
+        "Entry signal for the trade-plan loop: Donchian breakout, the volatility-forecast "
+        "breakout, the ensemble trend vote (strategy-matrix pick for conventional ETFs) or "
+        "the volatility-filtered trend (strategy-matrix pick for halal ETFs).",
+        choices=("donchian", "forecast", "ensemble", "vol_target"),
     ),
     Setting(
         "min_confidence",
@@ -361,10 +362,11 @@ SETTINGS: tuple[Setting, ...] = (
         "halal",
         "halal: every buy passes the Shariah gate's sector, AAOIFI ratio and token screens. "
         "conventional: those screens are skipped and trades are NOT halal; futures, options, "
-        "margin and short selling stay blocked. Applies at the next start; refused while the "
-        "other mode holds positions. Each mode keeps its own state file. "
-        "unrestricted: also allows futures, options, shorts and margin in a simulated paper "
-        "book only (never live) and is NOT halal.",
+        "margin and short selling stay blocked. unrestricted: NOT halal, simulated paper book "
+        "and backtest only, never live; margin, leverage (unrestricted.max_leverage, default 2, "
+        "at most 4), short selling, futures, options and forex are allowed. Applies at the "
+        "next start; refused while another mode holds positions. Each mode keeps its own "
+        "state file.",
         choices=("halal", "conventional", "unrestricted"),
     ),
     Setting(
@@ -383,7 +385,8 @@ SETTINGS: tuple[Setting, ...] = (
         "number",
         _LIMITS.max_gross_leverage,
         "Gross and net leverage.",
-        "GUARDRAILS rule 8: leverage is fixed at 1.0",
+        "GUARDRAILS rule 8: fixed at 1.0 in halal and conventional modes; unrestricted mode "
+        "uses unrestricted.max_leverage (default 2.0, at most 4.0)",
         unit="x",
     ),
     _locked(
@@ -391,14 +394,16 @@ SETTINGS: tuple[Setting, ...] = (
         "bool",
         _LIMITS.allow_short,
         "Short selling.",
-        "GUARDRAILS rule 3: short selling is not permissible",
+        "GUARDRAILS rule 3: blocked in halal and conventional modes; allowed in unrestricted "
+        "mode (paper and backtest only)",
     ),
     _locked(
         "allow_margin",
         "bool",
         False,
         "Margin accounts and borrowing.",
-        "GUARDRAILS rule 2: margin involves interest (riba)",
+        "GUARDRAILS rule 2: blocked in halal and conventional modes (riba); allowed in "
+        "unrestricted mode (paper and backtest only)",
     ),
     _locked(
         "blocked_instruments",

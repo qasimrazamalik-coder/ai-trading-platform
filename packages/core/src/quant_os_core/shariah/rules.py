@@ -16,6 +16,10 @@ from enum import StrEnum
 
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentType
 from quant_os_core.risk_engine import RiskLimits
+from quant_os_core.risk_engine.models import MAX_LEVERAGE_CEILING
+from quant_os_core.risk_engine.models import (
+    unrestricted_risk_limits as unrestricted_risk_limits,  # re-export: one factory
+)
 
 
 class Destination(StrEnum):
@@ -123,23 +127,13 @@ class ShariahProfile:
     owner_approved_funds: frozenset[str] = field(default_factory=frozenset)
     # False only for the owner's conventional (non-halal) mode; see ``conventional``.
     halal: bool = True
-    # True only for the owner's unrestricted mode: every rule is relaxed off ``LIVE``.
-    unrestricted: bool = False
+    # True only for the owner's unrestricted mode (see ``unrestricted``): the gate relaxes
+    # every rule except R14 when the destination is not ``Destination.LIVE``.
+    simulation_unrestricted: bool = False
 
-    @classmethod
-    def unrestricted_mode(cls) -> ShariahProfile:
-        """Non-halal research mode: derivatives, shorts and margin in backtest and paper only.
-
-        The gate relaxes every rule when the destination is not ``Destination.LIVE``. On
-        ``LIVE`` it behaves exactly like :meth:`conventional`.
-        """
-
-        return cls(
-            madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO,
-            allow_pre_settlement_resale=True,
-            halal=False,
-            unrestricted=True,
-        )
+    def __post_init__(self) -> None:
+        if self.simulation_unrestricted and self.halal:
+            raise ValueError("an unrestricted profile can never be halal")
 
     @classmethod
     def conventional(cls) -> ShariahProfile:
@@ -165,6 +159,33 @@ class ShariahProfile:
         """
 
         return cls(madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO, allow_pre_settlement_resale=True)
+
+    @classmethod
+    def unrestricted(cls) -> ShariahProfile:
+        """Owner decisions (2026-12-01): backtesting, paper trading and strategy testing only.
+
+        NOT halal. Off ``Destination.LIVE`` every instrument and order type is allowed:
+        futures, options, perpetuals, CFDs, forex, leveraged tokens, margin, financing and
+        short selling (R1-R5, R10 and the R6, R7, R13 screens are skipped). Only R14
+        (licensed venue) stays. On ``Destination.LIVE`` the gate behaves exactly like
+        :meth:`conventional`. Leverage is capped by ``unrestricted_risk_limits`` and every
+        other risk rule stays in force.
+
+        The mode never trades live ("not live for now", owner, 1 Dec 2026). Raises
+        ``ValueError`` when live trading is enabled, so every caller inherits the check; no
+        environment variable or extra key changes that.
+        """
+
+        from quant_os_core.settings import get_settings
+
+        if get_settings().live_trading_enabled:
+            raise ValueError("shariah_mode 'unrestricted' is paper and backtest only; live is on")
+        return cls(
+            madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO,
+            allow_pre_settlement_resale=True,
+            halal=False,
+            simulation_unrestricted=True,
+        )
 
     @property
     def crypto_enabled(self) -> bool:
@@ -238,7 +259,7 @@ class ShariahGate:
         self.profile = profile or ShariahProfile()
 
     def _relaxed(self, destination: Destination) -> bool:
-        return self.profile.unrestricted and destination is not Destination.LIVE
+        return self.profile.simulation_unrestricted and destination is not Destination.LIVE
 
     def check_instrument(
         self, instrument: Instrument, destination: Destination = Destination.LIVE
@@ -316,7 +337,11 @@ class ShariahGate:
         financials: CompanyFinancials | None = None,
         crypto_asset: CryptoAsset | None = None,
     ) -> ShariahDecision:
-        if self._relaxed(context.destination):
+        if self._relaxed(context.destination):  # only the venue rule stays (R14)
+            if not context.venue_licensed:
+                return ShariahDecision(
+                    False, "R14", "venue is not licensed in the user's jurisdiction"
+                )
             return _UNRESTRICTED
         instrument_decision = self.check_instrument(instrument, context.destination)
         # Selling an already-owned asset to exit is always allowed, even if it was delisted
@@ -413,6 +438,10 @@ def halal_risk_limits(**overrides: Decimal) -> RiskLimits:
         allow_short=False,
         **params,  # type: ignore[arg-type]
     )
+
+
+# One leverage ceiling and one factory for the unrestricted mode, defined next to RiskLimits.
+MAX_UNRESTRICTED_LEVERAGE = MAX_LEVERAGE_CEILING
 
 
 def purification_amount(financials: CompanyFinancials, shares_held: Decimal) -> Decimal:

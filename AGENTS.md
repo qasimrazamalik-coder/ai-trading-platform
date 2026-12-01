@@ -16,6 +16,7 @@ How automated agents (trading agents and AI coding assistants) operate in this r
 | Exit manager | Close on stop, invalidation, target, time, flatten, trailing stop | Widen a stop |
 | Board analysts: Claude, ChatGPT (via MCP) and local Qwen (`board_worker`), seven roles: fundamentals, news/sentiment, technical, macro, risk officer, Shariah reviewer, bear advocate | Take research tasks, submit reports that fill council seats (veto/shrink), submit paper proposals with two-source consensus | Approve or enlarge trades, trade live |
 | Knowledge chatbot / MCP read tools | Explain and calculate from cited sources | Trade, read secrets |
+| Research desk (`desk/`, code): ledger, curator, breaker, critic, orchestrator, reporter, regime switcher, execution timer | Track and kill hypotheses, quarantine sources, validate specs, shrink sleeve weights, time an approved buy | Size, approve or send orders; raise a limit; rewrite a spec except to narrow it; reopen a sealed holdout |
 
 Pipeline order (`EntryPipeline.decide`): plan -> sizing -> Shariah -> protections -> governor ->
 council -> risk engine. Every decision, approved or blocked, goes to the audit log with the

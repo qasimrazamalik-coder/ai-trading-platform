@@ -56,6 +56,8 @@ from quant_os_core.strategies.diversified_core import (
 )
 
 _LAST_KEY = "core:last_rebalance"
+_LAST_MODE_KEY = "core:last_mode"  # the mode the last rebalance used
+_LAST_SETUP_KEY = "core:last_setup"  # mode, weighting, caps and universe of the last rebalance
 _PENDING_KEY = "core:pending"
 _CASH_KEY = "core:last_cash"  # cash at the end of the last step, for deposit detection
 _SOLD_KEY = "core:sold"  # a sell was sent since the last deposit check
@@ -78,6 +80,11 @@ class CoreRebalancer:
     risk: RiskEngine
     alerts: AlertSink
     mode: CoreMode = CoreMode.DEFENSIVE
+    weighting: str = "inverse_vol"  # or "equal"; see strategies.diversified_core
+    max_weight: float | None = None  # cap with redistribution, e.g. just under the 20% limit
+    symbol_caps: dict[str, float] = field(default_factory=dict)  # e.g. crypto sleeve caps
+    trend_filter_symbols: frozenset[str] = frozenset()  # held only above the 200-day average
+    top_n: int = 5  # funds held by the top_momentum weighting
     target_vol: float | None = None  # annualised book-volatility cap; None = off
     band: Decimal = Decimal("0.02")
     min_notional: Decimal = Decimal("1.00")
@@ -223,7 +230,13 @@ class CoreRebalancer:
 
         last_raw = self.store.get_value(_LAST_KEY)
         last = date.fromisoformat(last_raw) if last_raw else None
-        if self.broker_breaker.healthy and is_rebalance_day(now.date(), last):
+        # A changed setup (mode, weighting, caps or universe) means new targets: it rebalances
+        # once now, then monthly again. Records from before the setup was stored used the
+        # defaults with the stored (or default, defensive) mode and the current universe.
+        last_mode = self.store.get_value(_LAST_MODE_KEY) or CoreMode.DEFENSIVE.value
+        last_setup = self.store.get_value(_LAST_SETUP_KEY) or self._setup(last_mode, legacy=True)
+        mode_changed = bool(last_raw) and last_setup != self._setup(self.mode.value)
+        if self.broker_breaker.healthy and (is_rebalance_day(now.date(), last) or mode_changed):
             self._rebalance(now, account, held, bars, report)
         elif (
             self.broker_breaker.healthy
@@ -233,6 +246,24 @@ class CoreRebalancer:
             self._invest_deposit(now, account, held, bars, report)
         self._record(now, report)
         return report
+
+    def _setup(self, mode: str, *, legacy: bool = False) -> str:
+        """What the targets depend on, as a stable string."""
+
+        if legacy:
+            return json.dumps([mode, "inverse_vol", None, {}, sorted(self.universe)])
+        parts: list[object] = [
+            mode,
+            self.weighting,
+            self.max_weight,
+            self.symbol_caps,
+            sorted(self.universe),
+        ]
+        if self.trend_filter_symbols:  # only when set, so earlier records still match
+            parts.append(sorted(self.trend_filter_symbols))
+        if self.weighting == "top_momentum":
+            parts.append(self.top_n)
+        return json.dumps(parts, sort_keys=True)
 
     @staticmethod
     def _settled(account: AccountSnapshot) -> Decimal:
@@ -305,6 +336,11 @@ class CoreRebalancer:
                 {s: [float(b.close) for b in bars[s]] for s in self.universe},
                 self.mode,
                 target_vol=self.target_vol,
+                weighting=self.weighting,
+                max_weight=self.max_weight,
+                symbol_caps=self.symbol_caps,
+                trend_filter_symbols=self.trend_filter_symbols,
+                top_n=self.top_n,
             )
         except ValueError as exc:
             self._alert("warning", "rebalance skipped", str(exc), report)
@@ -341,6 +377,8 @@ class CoreRebalancer:
             return False
         if not buys_only:
             self.store.set_value(_LAST_KEY, now.date().isoformat())
+            self.store.set_value(_LAST_MODE_KEY, self.mode.value)
+            self.store.set_value(_LAST_SETUP_KEY, self._setup(self.mode.value))
             self.store.set_value(_DEPOSIT_KEY, "")  # the monthly rebalance invested it
         return True
 

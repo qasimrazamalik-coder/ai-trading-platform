@@ -203,6 +203,8 @@ def test_halal_backtest_unchanged() -> None:
     assert result.orders > 0 and len(result.closed_trades) >= 1  # it really trades
     summary = result.summary()
     assert summary.pop("destination") == "backtest" and summary.pop("unmodelled_costs") == ()
+    summary.pop("period_stats")  # added on main after the pin; not part of the pinned values
+    summary.pop("yearly")
     assert summary == {
         "blocked": {"protections": 12},
         "buy_and_hold": {"BTC/USD": "+662.7%"},

@@ -42,7 +42,7 @@ def _config(mode: str = "unrestricted", **extra: Any) -> dict[str, Any]:
 
 def test_default_leverage_two() -> None:
     assert Decimal("2.0") == UNRESTRICTED_DEFAULT_LEVERAGE
-    assert Decimal("5.0") == MAX_LEVERAGE_CEILING
+    assert Decimal("4.0") == MAX_LEVERAGE_CEILING
     assert BY_KEY[KEY].default == Decimal("2.0")
     limits = unrestricted_risk_limits(UNRESTRICTED_DEFAULT_LEVERAGE)
     assert limits.max_gross_leverage == Decimal("2.0")
@@ -64,14 +64,14 @@ def test_halal_and_conventional_limits_unchanged() -> None:
 
 def test_max_leverage_above_ceiling_refused(tmp_path: Path) -> None:
     # factory
-    assert unrestricted_risk_limits(Decimal("5.0")).max_gross_leverage == Decimal("5.0")
-    for bad in ("5.01", "0", "-1"):
+    assert unrestricted_risk_limits(Decimal("4.0")).max_gross_leverage == Decimal("4.0")
+    for bad in ("4.01", "5.0", "0", "-1"):
         with pytest.raises(ValueError, match="max_leverage"):
             unrestricted_risk_limits(Decimal(bad))
     # settings store: the panel refuses it, a hand-edited file is ignored and listed
     store = SettingsStore(tmp_path / "s.json")
     with pytest.raises(SettingsError) as exc:
-        store.save({KEY: "5.1"})
+        store.save({KEY: "4.1"})
     assert KEY in exc.value.errors
     assert store.save({KEY: "3"})[KEY] == Decimal("3")
     (tmp_path / "s.json").write_text(json.dumps({KEY: "9"}), "utf-8")
@@ -95,8 +95,8 @@ def test_settings_value_reaches_both_risk_limits_and_broker(tmp_path: Path) -> N
 
 
 def test_position_cap_on_notional_for_short() -> None:
-    # even at 5x leverage a single short is capped at 20% of equity, measured on notional
-    limits = unrestricted_risk_limits(Decimal("5.0"))
+    # even at 4x leverage (the ceiling) a single short is capped at 20% of equity, on notional
+    limits = unrestricted_risk_limits(Decimal("4.0"))
     intent = OrderIntent(
         source="s", strategy_id="t", symbol="SPY", side=Side.SELL, quantity=Decimal("500")
     )

@@ -158,3 +158,162 @@ class AgentCrew:
             if best is None or edge > best[0]:
                 best = (edge, plan)
         return best[1] if best else None
+
+
+# ---- published strategies of well-known traders (long-only, spot) -------------------------
+#
+# Each is reduced to the one shape the paper loop trades: a long plan with a stop and a
+# target. Their own exits (a trailing channel, a moving-average cross back) are approximated
+# by an ATR stop and an ATR target meeting the plan governor's 1.5:1 minimum; the exit
+# policy's trailing stop and time limit still apply on top. Confidence values are priors
+# from the published win rates and must be checked against the calibration report.
+
+
+def _sma(bars: Sequence[Bar], window: int) -> Decimal:
+    return sum((b.close for b in bars[-window:]), Decimal(0)) / Decimal(window)
+
+
+def _atr(bars: Sequence[Bar], window: int = 14) -> Decimal | None:
+    if len(bars) < window + 1:
+        return None
+    ranges = [
+        max(cur.high - cur.low, abs(cur.high - prev.close), abs(cur.low - prev.close))
+        for prev, cur in zip(bars[-window - 1 : -1], bars[-window:], strict=True)
+    ]
+    return sum(ranges, Decimal(0)) / Decimal(window)
+
+
+def _plan(
+    symbol: str,
+    entry: Decimal,
+    risk: Decimal,
+    reward_to_risk: Decimal,
+    confidence: Decimal,
+    invalidation: str,
+    why: str,
+) -> TradePlan | None:
+    stop = entry - risk
+    if risk <= 0 or stop <= 0:
+        return None
+    return TradePlan(
+        symbol=symbol,
+        entry_price=entry,
+        profit_target=entry + risk * reward_to_risk,
+        stop_loss=stop,
+        invalidation_condition=invalidation,
+        confidence=confidence,
+        justification=why,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TurtleBreakout:
+    """Richard Dennis's Turtle system 2: buy a close above the 55-day high, stop 2 ATR below.
+
+    The Turtles exited on a 20-day low; here the target is 4 ATR (2:1) and the trailing stop
+    of the exit policy follows the trend.
+    """
+
+    entry_window: int = 55
+    atr_stop: Decimal = Decimal(2)
+    reward_to_risk: Decimal = Decimal(2)
+    confidence: Decimal = Decimal("0.55")
+
+    def __call__(self, symbol: str, bars: Sequence[Bar]) -> TradePlan | None:
+        if len(bars) < self.entry_window + 16:
+            return None
+        last = bars[-1]
+        high = max(b.high for b in bars[-self.entry_window - 1 : -1])
+        volatility = _atr(bars)
+        if last.close <= high or volatility is None:
+            return None
+        return _plan(
+            symbol,
+            last.close,
+            volatility * self.atr_stop,
+            self.reward_to_risk,
+            self.confidence,
+            "close back below the 20-day low",
+            f"[turtle] close above the {self.entry_window}-day high",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class GoldenCross:
+    """Buy the day the 50-day average crosses above the 200-day average."""
+
+    fast: int = 50
+    slow: int = 200
+    atr_stop: Decimal = Decimal(3)
+    reward_to_risk: Decimal = Decimal(2)
+    confidence: Decimal = Decimal("0.55")
+
+    def __call__(self, symbol: str, bars: Sequence[Bar]) -> TradePlan | None:
+        if len(bars) < self.slow + 2:
+            return None
+        now_fast, now_slow = _sma(bars, self.fast), _sma(bars, self.slow)
+        was_fast, was_slow = _sma(bars[:-1], self.fast), _sma(bars[:-1], self.slow)
+        volatility = _atr(bars)
+        if not (was_fast <= was_slow and now_fast > now_slow) or volatility is None:
+            return None
+        return _plan(
+            symbol,
+            bars[-1].close,
+            volatility * self.atr_stop,
+            self.reward_to_risk,
+            self.confidence,
+            f"the {self.fast}-day average falls back below the {self.slow}-day",
+            f"[golden_cross] {self.fast}-day average crossed above the {self.slow}-day",
+        )
+
+
+def _rsi(bars: Sequence[Bar], window: int) -> Decimal | None:
+    if len(bars) < window + 1:
+        return None
+    gains = losses = Decimal(0)
+    for prev, cur in zip(bars[-window - 1 : -1], bars[-window:], strict=True):
+        change = cur.close - prev.close
+        if change > 0:
+            gains += change
+        else:
+            losses -= change
+    if losses == 0:
+        return Decimal(100)
+    return Decimal(100) - Decimal(100) / (Decimal(1) + gains / losses)
+
+
+@dataclass(frozen=True, slots=True)
+class Rsi2Pullback:
+    """Larry Connors's RSI(2): buy a sharp dip (RSI(2) under 10) in a long uptrend.
+
+    Connors sold on a close above the 5-day average; here the target is 3 ATR against a
+    2 ATR stop (1.5:1).
+    """
+
+    rsi_window: int = 2
+    oversold: Decimal = Decimal(10)
+    trend_window: int = 200
+    atr_stop: Decimal = Decimal(2)
+    reward_to_risk: Decimal = Decimal("1.5")
+    confidence: Decimal = Decimal("0.62")
+
+    def __call__(self, symbol: str, bars: Sequence[Bar]) -> TradePlan | None:
+        if len(bars) < self.trend_window + 1:
+            return None
+        last = bars[-1]
+        rsi = _rsi(bars, self.rsi_window)
+        volatility = _atr(bars)
+        if rsi is None or volatility is None or rsi >= self.oversold:
+            return None
+        if last.close <= _sma(bars, self.trend_window):  # only dips inside an uptrend
+            return None
+        return _plan(
+            symbol,
+            last.close,
+            volatility * self.atr_stop,
+            self.reward_to_risk,
+            self.confidence,
+            f"close below the {self.trend_window}-day average",
+            f"[rsi2] RSI({self.rsi_window}) {rsi:.1f} under {self.oversold} above the "
+            f"{self.trend_window}-day average",
+        )

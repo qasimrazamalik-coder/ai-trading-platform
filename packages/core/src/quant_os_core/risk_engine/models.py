@@ -53,15 +53,17 @@ class RiskLimits:
             raise ValueError("correlation_threshold must be in [-1, 1]")
 
 
-MAX_LEVERAGE_CEILING = Decimal("5.0")  # hard ceiling in code; no setting or config can raise it
+# Hard ceiling in code; no setting or config can raise it. 4.0 is the Reg T intraday
+# ceiling (owner decision, 1 Dec 2026).
+MAX_LEVERAGE_CEILING = Decimal("4.0")
 UNRESTRICTED_DEFAULT_LEVERAGE = Decimal("2.0")
 
 
-def unrestricted_risk_limits(max_leverage: Decimal) -> RiskLimits:
+def unrestricted_risk_limits(max_leverage: Decimal = UNRESTRICTED_DEFAULT_LEVERAGE) -> RiskLimits:
     """Limits for unrestricted paper/backtest mode (GUARDRAILS rules 8 and 10 scoped to halal).
 
     Gross and net leverage both equal ``max_leverage`` (``unrestricted.max_leverage``, default
-    2.0, ceiling 5.0). A position is capped at 20% of equity on its notional exposure, short
+    2.0, ceiling 4.0). A position is capped at 20% of equity on its notional exposure, short
     or long. Daily-loss and drawdown limits stay at the halal values; the context equity is
     the broker's marked-to-market equity, so unrealised short losses count toward them.
     """

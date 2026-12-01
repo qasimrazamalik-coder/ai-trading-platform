@@ -79,14 +79,17 @@ def _decide(profile: ShariahProfile, destination: Destination, name: str) -> Sha
 @pytest.mark.parametrize("destination", OFF_LIVE)
 @pytest.mark.parametrize("name", ALL_CASES)
 def test_unrestricted_allows_everything_off_live(destination: Destination, name: str) -> None:
-    decision = _decide(ShariahProfile.unrestricted_mode(), destination, name)
+    decision = _decide(ShariahProfile.unrestricted(), destination, name)
+    if name == "unlicensed":  # R14 (licensed venue) stays in every destination
+        assert decision.allowed is False and decision.rule_id == "R14"
+        return
     assert decision.allowed is True and decision.rule_id == "UNR"
     assert decision.reason == "unrestricted paper/backtest: not halal"
 
 
 @pytest.mark.parametrize("name", ALL_CASES)
 def test_unrestricted_live_blocks_like_conventional(name: str) -> None:
-    decision = _decide(ShariahProfile.unrestricted_mode(), Destination.LIVE, name)
+    decision = _decide(ShariahProfile.unrestricted(), Destination.LIVE, name)
     expected = _decide(ShariahProfile.conventional(), Destination.LIVE, name)
     assert decision.allowed is False
     assert decision.rule_id == expected.rule_id
@@ -94,7 +97,7 @@ def test_unrestricted_live_blocks_like_conventional(name: str) -> None:
 
 @pytest.mark.parametrize("destination", OFF_LIVE)
 def test_unrestricted_instrument_check_is_destination_aware(destination: Destination) -> None:
-    gate = ShariahGate(ShariahProfile.unrestricted_mode())
+    gate = ShariahGate(ShariahProfile.unrestricted())
     future = _instrument(AssetClass.FUTURE, InstrumentType.FUTURE)
     assert gate.check_instrument(future, destination).rule_id == "UNR"
     assert gate.check_instrument(future).allowed is False
@@ -102,11 +105,11 @@ def test_unrestricted_instrument_check_is_destination_aware(destination: Destina
 
 
 def test_unrestricted_profile_shape() -> None:
-    profile = ShariahProfile.unrestricted_mode()
-    assert profile.halal is False and profile.unrestricted is True
+    profile = ShariahProfile.unrestricted()
+    assert profile.halal is False and profile.simulation_unrestricted is True
     assert profile.madhhab is Madhhab.PERMISSIVE_SPOT_CRYPTO
-    assert ShariahProfile().unrestricted is False
-    assert ShariahProfile.conventional().unrestricted is False
+    assert ShariahProfile().simulation_unrestricted is False
+    assert ShariahProfile.conventional().simulation_unrestricted is False
 
 
 @pytest.mark.parametrize("name", ["type_future", "short"])
