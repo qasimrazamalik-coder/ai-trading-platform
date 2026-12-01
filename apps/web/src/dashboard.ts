@@ -1,4 +1,5 @@
-import { loadHealth, loadTerminalState, loadZoo, submitPaperOrder, type LoadResult } from "./api.js";
+import { loadHealth, loadLab, loadTerminalState, loadZoo, submitPaperOrder, type LoadResult } from "./api.js";
+import { renderLab } from "./lab.js";
 import {
   calendar,
   fallbackTerminalState,
@@ -448,31 +449,11 @@ function renderResearchRail(): HTMLElement {
 }
 
 function renderStrategyLab(): HTMLElement {
-  const root = element("div", "lab-grid");
-  const builder = element("section", "panel strategy-builder");
-  builder.innerHTML = `
-    <div class="panel-header"><div><h2>Strategy Builder</h2><span class="panel-subtitle">Visual logic → same production strategy contract</span></div><span class="status-pill">RIGHT-FIT REQUIRED</span></div>
-    <div class="builder-canvas">
-      <div class="builder-node"><span>DATA</span><strong>BTC · 4H</strong><small>OHLCV + funding</small></div><div class="connector">→</div>
-      <div class="builder-node"><span>SIGNAL</span><strong>Donchian 55</strong><small>breakout</small></div><div class="connector">→</div>
-      <div class="builder-node"><span>FILTER</span><strong>Regime</strong><small>trend ≥ 0.65</small></div><div class="connector">→</div>
-      <div class="builder-node"><span>RISK</span><strong>Vol target</strong><small>12% annual</small></div>
-    </div>
-    <div class="builder-controls"><button class="primary-button">Run backtest</button><button class="ghost-button">View Python</button><button class="ghost-button">Validate</button></div>
-  `;
-  const catalog = element("section", "panel strategy-catalog");
-  catalog.innerHTML = `
-    <div class="panel-header"><div><h2>Strategy catalog</h2><span class="panel-subtitle">Research-ready families</span></div><span class="micro-label">15 registered</span></div>
-    <div class="catalog-grid">
-      <article><strong>Trend Ensemble</strong><span>Momentum · Donchian · volatility adjusted</span><em>A stability</em></article>
-      <article><strong>Stat Arb</strong><span>Pairs · z-score · cointegration gate</span><em>Research</em></article>
-      <article><strong>Factor Stack</strong><span>Momentum · quality · carry · defensive</span><em>Research</em></article>
-      <article><strong>Order Flow</strong><span>Imbalance · microprice · VWAP deviation</span><em>Intraday</em></article>
-      <article><strong>CAN SLIM</strong><span>Growth · leadership · supply/demand</span><em>Screener</em></article>
-      <article><strong>Market Making</strong><span>Inventory-aware quotes · spread model</span><em>Sandbox</em></article>
-    </div>
-  `;
-  root.append(builder, catalog);
+  const root = element("section", "panel lab-empty");
+  root.append(
+    element("h2", undefined, "No lab results yet"),
+    element("p", "panel-subtitle", "Generate them with: python scripts/export_lab.py apps/web/lab.json, then reload.")
+  );
   return root;
 }
 
@@ -589,7 +570,15 @@ function bindNavigation(): void {
         setView("Trading Command Center", "Paper terminal", renderTerminal(current.data, current.source));
       }
       else if (view === "analytics") setView("Research Command Center", "Analytics terminal", renderAnalytics());
-      else if (view === "strategies") setView("Strategy Laboratory", "Build · test · falsify", renderStrategyLab());
+      else if (view === "strategies") {
+        void loadLab().then((lab) =>
+          setView(
+            "Strategy lab",
+            "Allocation research",
+            lab ? renderLab(lab.grid, lab.source, lab.live) : renderStrategyLab()
+          )
+        );
+      }
       else if (view === "academy") setView("Academy", "Interactive learning", renderAcademy());
       else if (view === "models") {
         void loadZoo().then((zoo) => setView("Model Zoo", "Quant · ML · DL · RL", renderModelZoo(zoo)));

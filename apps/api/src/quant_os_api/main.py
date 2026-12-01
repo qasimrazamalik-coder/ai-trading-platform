@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -19,6 +20,11 @@ from quant_os_core.backtesting.models import OrderSide, OrderType, TimeInForce
 from quant_os_core.execution import BrokerOrderRequest, default_adapter_catalog
 from quant_os_core.execution.models import BrokerOrderState
 from quant_os_core.instruments import AssetClass, InstrumentId
+from quant_os_core.lab import ALLOCATORS as LAB_ALLOCATORS
+from quant_os_core.lab import COSTS_BPS as LAB_COSTS
+from quant_os_core.lab import REBALANCE_DAYS as LAB_REBALANCE
+from quant_os_core.lab import SCENARIOS as LAB_SCENARIOS
+from quant_os_core.lab import LabParams, run_lab
 from quant_os_core.logging import configure_logging
 from quant_os_core.market_data.corporate_actions import CorporateActionType
 from quant_os_core.market_data.models import MarketDataKind
@@ -92,8 +98,6 @@ class AnalyticsCapabilitiesResponse(BaseModel):
     series: list[str]
     surfaces: list[str]
     frontend: list[str]
-
-
 
 
 class ExecutionCapabilitiesResponse(BaseModel):
@@ -234,6 +238,13 @@ class ZooResponse(BaseModel):
     planned: int
     families: dict[str, int]
     entries: list[ZooEntryResponse]
+
+
+class LabRequest(BaseModel):
+    scenario: Literal["trending", "choppy", "crash"] = "trending"
+    cost_bps: float = Field(default=10.0, ge=0, le=100)
+    rebalance_every: int = Field(default=21, ge=1, le=63)
+    seed: int = Field(default=7, ge=0, lt=2**31)
 
 
 @asynccontextmanager
@@ -493,6 +504,7 @@ def portfolio_risk_capabilities() -> PortfolioRiskCapabilitiesResponse:
         decisions=["approve", "resize", "reject", "halt"],
     )
 
+
 @app.get("/analytics/capabilities", response_model=AnalyticsCapabilitiesResponse)
 def analytics_capabilities() -> AnalyticsCapabilitiesResponse:
     return AnalyticsCapabilitiesResponse(
@@ -534,6 +546,7 @@ def analytics_capabilities() -> AnalyticsCapabilitiesResponse:
         ],
     )
 
+
 @app.get("/execution/capabilities", response_model=ExecutionCapabilitiesResponse)
 def execution_capabilities() -> ExecutionCapabilitiesResponse:
     catalog = default_adapter_catalog()
@@ -570,6 +583,23 @@ def execution_capabilities() -> ExecutionCapabilitiesResponse:
             "paper_first",
         ],
     )
+
+
+@app.get("/lab/scenarios")
+def lab_scenarios() -> dict[str, object]:
+    return {
+        "scenarios": LAB_SCENARIOS,
+        "costs_bps": list(LAB_COSTS),
+        "rebalance_days": list(LAB_REBALANCE),
+        "allocators": list(LAB_ALLOCATORS),
+    }
+
+
+@app.post("/lab/run")
+def lab_run(request: LabRequest) -> dict[str, object]:
+    """Compare capital allocators on a synthetic scenario. Research only: no orders."""
+    params = LabParams(request.scenario, request.cost_bps, request.rebalance_every, request.seed)
+    return run_lab(params)
 
 
 @app.get("/zoo", response_model=ZooResponse)
@@ -652,9 +682,36 @@ def paper_account() -> PaperAccountResponse:
 
 def _terminal_demo_state() -> TerminalStateResponse:
     closes = [
-        63810, 64020, 63940, 64360, 64610, 64520, 64980, 65220, 65110, 65570,
-        65840, 65720, 66130, 66420, 66310, 66850, 67120, 66980, 67420, 67820,
-        67640, 68110, 68480, 68260, 68740, 69020, 68880, 69240, 69510, 69780,
+        63810,
+        64020,
+        63940,
+        64360,
+        64610,
+        64520,
+        64980,
+        65220,
+        65110,
+        65570,
+        65840,
+        65720,
+        66130,
+        66420,
+        66310,
+        66850,
+        67120,
+        66980,
+        67420,
+        67820,
+        67640,
+        68110,
+        68480,
+        68260,
+        68740,
+        69020,
+        68880,
+        69240,
+        69510,
+        69780,
     ]
     candles: list[TerminalCandle] = []
     previous = float(closes[0] - 120)
@@ -706,8 +763,7 @@ def _terminal_demo_state() -> TerminalStateResponse:
             ),
             TerminalNews(
                 headline=(
-                    "Unverified social post claims exchange disruption; "
-                    "no primary confirmation"
+                    "Unverified social post claims exchange disruption; no primary confirmation"
                 ),
                 source="Community demo",
                 credibility=0.34,
@@ -765,4 +821,3 @@ async def websocket_demo_market(websocket: WebSocket) -> None:
             )
     finally:
         await websocket.close()
-

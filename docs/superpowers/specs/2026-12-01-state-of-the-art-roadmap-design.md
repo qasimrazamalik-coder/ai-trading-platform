@@ -59,7 +59,7 @@ only behind the interlock). Python 3.12, NumPy core with optional extras (`ml`, 
 | 4 (done) | Reinforcement learning: gymnasium env over the backtester; PPO, SAC, TD3; constrained RL (Lagrangian risk), model-based RL, multi-agent; neuro-evolution; NAS and hypernetworks as tuners | `rl` (extra `rl`) |
 | 5 (done) | Microstructure and execution: LOB features, DeepLOB, queue model (hftbacktest ideas), realistic CEX (ccxt) and DEX (Uniswap v2/v3 math, gas, slippage) execution, dynamic capital allocation | `execution.venues`, `execution.amm` |
 | 6 (done) | Data, MCP and APIs: more providers, on-chain reads, macro data, new read-only MCP tools | `market_data`, `mcp_server` |
-| 7 | Frontend strategy lab with tests | `apps/web` |
+| 7 (done) | Frontend strategy lab with tests | `apps/web` |
 | 8 | Open-source release: docs site, SEO/AEO, reading list, contribution guide | `docs/site` |
 
 Each phase ships on its own branch with tests, CHANGELOG and docs, and wires new methods into

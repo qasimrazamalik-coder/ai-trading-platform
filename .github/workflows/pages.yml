@@ -31,11 +31,12 @@ jobs:
           node-version: "22"
       - run: pip install -e .
       - run: python scripts/export_zoo.py apps/web/zoo.json
+      - run: python scripts/export_lab.py apps/web/lab.json
       - run: npm install --prefix apps/web --ignore-scripts
       - run: npm --prefix apps/web run build
       - run: |
           mkdir -p site/dist
-          cp apps/web/index.html apps/web/styles.css apps/web/zoo.json site/
+          cp apps/web/index.html apps/web/styles.css apps/web/zoo.json apps/web/lab.json site/
           cp -r apps/web/dist/. site/dist/
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -4,6 +4,19 @@
 
 ### Added
 
+- Strategy lab, roadmap phase 7:
+  - `quant_os_core.lab`: synthetic strategy scenarios (trending, choppy, crash) and a
+    walk-forward comparison of five allocators with drift detection and a Monte Carlo
+    drawdown band; `lab_grid` precomputes every control combination.
+  - API `GET /lab/scenarios` and `POST /lab/run`; `scripts/export_lab.py` writes the grid
+    for the static demo.
+  - Web terminal "Strategy lab" view: market, cost and rebalance controls, equity curves with
+    the winner highlighted, ranking table, final weights and a drawdown-risk band. It works
+    offline from the precomputed grid and uses the engine when the page sets `data-api="on"`.
+  - The terminal now calls the engine API only when `data-api="on"`, so the static demo makes
+    no failing network requests.
+  - Web tests: vitest unit tests and Playwright end-to-end tests at 375 px and 1440 px
+    (console errors, horizontal overflow, keyboard use), both in CI.
 - Data, MCP and API access, roadmap phase 6:
   - `market_data.onchain`: read-only EVM JSON-RPC client with a method allowlist (write
     methods such as `eth_sendRawTransaction` raise before any I/O; the RPC URL comes from

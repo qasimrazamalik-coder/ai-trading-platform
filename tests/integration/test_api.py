@@ -243,3 +243,13 @@ def test_paper_limit_order_can_be_cancelled() -> None:
     cancelled = client.delete("/paper/orders/api-release-cancel-1")
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
+
+
+def test_lab_endpoints() -> None:
+    with TestClient(app) as client:
+        scenarios = client.get("/lab/scenarios").json()
+        run = client.post("/lab/run", json={"scenario": "crash", "cost_bps": 0}).json()
+        bad = client.post("/lab/run", json={"scenario": "moon"})
+    assert set(scenarios["scenarios"]) == {"trending", "choppy", "crash"}
+    assert run["params"]["scenario"] == "crash" and len(run["runs"]) == 5
+    assert bad.status_code == 422
