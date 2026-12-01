@@ -253,3 +253,43 @@ def test_lab_endpoints() -> None:
     assert set(scenarios["scenarios"]) == {"trending", "choppy", "crash"}
     assert run["params"]["scenario"] == "crash" and len(run["runs"]) == 5
     assert bad.status_code == 422
+
+
+def test_agents_roster_endpoint() -> None:
+    with TestClient(app) as client:
+        payload = client.get("/agents").json()
+    ids = [agent["id"] for agent in payload["roster"]]
+    assert ids[0] == "chief" and len(ids) == 8
+    assert {"research_lead", "trading_lead", "operator"} <= set(ids)
+
+
+def test_agents_cycle_paper_then_events() -> None:
+    with TestClient(app) as client:
+        run = client.post(
+            "/agents/cycle", json={"scenario": "trending", "seed": 7, "cycles": 2}
+        ).json()
+        events = client.get("/agents/events").json()["events"]
+    assert [c["cycle"] for c in run["cycles"]] == [1, 2]
+    assert run["cycles"][1]["champion_before"] == run["cycles"][0]["champion_after"]
+    assert run["cycles"][0]["events"][-1]["kind"] == "tick"
+    assert events == run["cycles"][-1]["events"]
+    assert len(run["roster"]) == 8
+
+
+def test_agents_cycle_live_is_refused_not_an_error() -> None:
+    with TestClient(app) as client:
+        response = client.post("/agents/cycle", json={"scenario": "crash", "mode": "live"})
+    assert response.status_code == 200
+    cycle = response.json()["cycles"][0]
+    assert cycle["mode"] == "live"
+    assert cycle["events"][-1]["kind"] == "refuse"
+    assert all(event["kind"] != "tick" for event in cycle["events"])
+
+
+def test_agents_cycle_validation() -> None:
+    with TestClient(app) as client:
+        too_many = client.post("/agents/cycle", json={"cycles": 4})
+        bad_mode = client.post("/agents/cycle", json={"mode": "margin"})
+        bad_seed = client.post("/agents/cycle", json={"seed": -1})
+        bad_scenario = client.post("/agents/cycle", json={"scenario": "moon"})
+    assert {r.status_code for r in (too_many, bad_mode, bad_seed, bad_scenario)} == {422}

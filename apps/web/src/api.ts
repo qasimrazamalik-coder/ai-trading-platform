@@ -1,4 +1,5 @@
 import { fallbackTerminalState } from "./demo.js";
+import type { AgentsData } from "./agents-core.js";
 import { pickResult, type LabGrid, type LabParams, type LabResult } from "./lab-core.js";
 import type {
   PaperOrderCommand,
@@ -111,4 +112,17 @@ export async function loadLab(): Promise<LabData | null> {
     return result ?? pickResult(grid, params);
   };
   return { grid, live: true, source };
+}
+
+/** Agents cycles: the live engine when enabled, otherwise the recorded demo (agents.json). */
+export async function loadAgents(): Promise<AgentsData | null> {
+  if (API_ENABLED) {
+    const live = await fetchJson<AgentsData>(`${API_BASE}/agents/cycle`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ scenario: "trending", seed: 7, cycles: 3, mode: "paper" })
+    });
+    if (live) return live;
+  }
+  return fetchJson<AgentsData>("./agents.json");
 }

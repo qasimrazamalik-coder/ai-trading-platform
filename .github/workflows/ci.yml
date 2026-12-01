@@ -50,6 +50,7 @@ jobs:
       - run: pip install -e .
       - run: python scripts/export_zoo.py apps/web/zoo.json
       - run: python scripts/export_lab.py apps/web/lab.json
+      - run: python scripts/export_agents.py apps/web/agents.json
       - run: npm install --prefix apps/web --ignore-scripts
       - run: npm --prefix apps/web run build
       - run: npx --prefix apps/web playwright install --with-deps chromium

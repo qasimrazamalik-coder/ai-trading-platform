@@ -4,6 +4,30 @@
 
 ### Added
 
+- Agent OS (`quant_os_core.agentos`), owner decision 2026-12-02: **paper now, live-ready**:
+  - Deterministic agents (no language model in charge) under a chief orchestrator with a
+    research team (backtest, research, strategist) and a trading team (risk, operator).
+    Every agent declares a permission (`read`, `propose`, `operate`) and the event log
+    refuses any action above it; no agent sizes, approves or sends an order.
+  - Each cycle backtests five allocators (strategy lab), tests alpha signals with a
+    multiple-testing correction, and proposes a champion switch only when the challenger's
+    walk-forward Sharpe beats the champion's by 0.10 and its drawdown is at most 10 points
+    deeper. The risk agent vetoes when the Monte Carlo 95% max drawdown exceeds 25%; only an
+    approved switch is applied. The operator then ticks a simulated paper executor (no broker
+    calls).
+  - Live mode returns a `refuse` event, never an error: the two-key interlock must hold and,
+    even then, no live executor is built yet. A live executor is a drop-in later.
+  - Append-only audit log with a deterministic simulated clock (`t_ms`), JSONL export and a
+    per-run budget that emits `budget` events.
+  - API `GET /agents`, `POST /agents/cycle`, `GET /agents/events`; `scripts/export_agents.py`
+    writes `agents.json` (three paper cycles and one refused live cycle) for the static demo.
+  - Web terminal "Agents" view: a three.js constellation of the chain of command with GSAP
+    pulses replaying each cycle's events up to the chief, a timeline that steps in sync, the
+    strategy decision and the champion's equity curve drawing in. Reduced motion shows the
+    whole cycle without movement; without WebGL an SVG constellation is shown.
+  - The web terminal now builds with Vite; three.js and GSAP load in a lazy chunk only when
+    the Agents view opens (initial bundle about 11 kB gzipped). Playwright covers the view at
+    375 px and 1440 px, including reduced motion.
 - Open-source docs site, roadmap phase 8 (`quant_os_core.docs_site`):
   - `python -m quant_os_core.docs_site.build OUT` generates an overview with quick start and
     FAQ, a reading list and a contributor guide, published under `/docs/` on GitHub Pages.

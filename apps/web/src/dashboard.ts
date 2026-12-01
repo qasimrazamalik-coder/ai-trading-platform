@@ -1,4 +1,4 @@
-import { loadHealth, loadLab, loadTerminalState, loadZoo, submitPaperOrder, type LoadResult } from "./api.js";
+import { loadAgents, loadHealth, loadLab, loadTerminalState, loadZoo, submitPaperOrder, type LoadResult } from "./api.js";
 import { renderLab } from "./lab.js";
 import {
   calendar,
@@ -550,7 +550,31 @@ function renderModelZoo(zoo: ZooResponse | null): HTMLElement {
   return root;
 }
 
+let disposeView: (() => void) | null = null;
+
+function emptyAgents(): HTMLElement {
+  const root = element("section", "panel lab-empty");
+  root.append(
+    element("h2", undefined, "No agent runs yet"),
+    element("p", "panel-subtitle", "Generate a recorded run with: python scripts/export_agents.py apps/web/agents.json, then reload.")
+  );
+  return root;
+}
+
+async function openAgents(): Promise<void> {
+  const [data, view] = await Promise.all([loadAgents(), import("./agents-view.js")]);
+  if (!data) {
+    setView("Agents", "Orchestrated research and trading", emptyAgents());
+    return;
+  }
+  const { root, dispose } = view.renderAgents(data);
+  setView("Agents", "Orchestrated research and trading", root);
+  disposeView = dispose;
+}
+
 function setView(title: string, eyebrow: string, content: HTMLElement): void {
+  disposeView?.();
+  disposeView = null;
   const root = document.querySelector<HTMLElement>("#app");
   const heading = document.querySelector<HTMLElement>("#page-title");
   const eyebrowNode = document.querySelector<HTMLElement>("#page-eyebrow");
@@ -580,6 +604,7 @@ function bindNavigation(): void {
         );
       }
       else if (view === "academy") setView("Academy", "Interactive learning", renderAcademy());
+      else if (view === "agents") void openAgents();
       else if (view === "models") {
         void loadZoo().then((zoo) => setView("Model Zoo", "Quant · ML · DL · RL", renderModelZoo(zoo)));
       }
