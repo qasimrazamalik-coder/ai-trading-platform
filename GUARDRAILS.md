@@ -84,8 +84,8 @@ sends a warning alert. The local web terminal's paper API stays halal only.
 The owner asked to backtest, paper trade and test strategies on every kind of trading.
 `shariah_mode` gains a third value:
 
-- `unrestricted`: the bot is **not halal**. For **backtesting, paper trading and strategy
-  testing only**. Rules 1-7 are lifted: futures, forwards, options, perpetuals, CFDs, forex,
+- `unrestricted`: the bot is **not halal**. For **backtesting, paper trading, strategy
+  testing and model training only**. Rules 1-7 are lifted: futures, forwards, options, perpetuals, CFDs, forex,
   leveraged tokens, margin, financing and short selling are allowed, and no screening data is
   needed. R14 (licensed venue) stays.
 - Rule 8 becomes: leverage up to `max_leverage` (default 2.0, hard cap 4.0, the Reg T
@@ -97,6 +97,12 @@ The owner asked to backtest, paper trade and test strategies on every kind of tr
 - Today the paper loop's trade plans are long-only, so in paper trading this mode adds
   leverage first; shorts, options and futures are fully exercised in the research
   backtests until the plan pipeline gains a short side.
+- Model training (owner decision, 2 Dec 2026): ML and RL models (`ml`, `rl`, `forecasting`)
+  may be trained and evaluated on futures, options, perpetuals, forex, short and leveraged
+  data, labels and actions under this mode. Leverage in training environments stays within
+  the 4.0 hard cap. A model trained this way is not halal: it may drive unrestricted paper
+  and backtest runs only, and never feeds halal or conventional mode signals. Training
+  sends no orders; rules 14-18 are unchanged.
 
 ## AI and automation
 

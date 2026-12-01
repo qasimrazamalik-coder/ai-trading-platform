@@ -267,6 +267,24 @@ def test_unrestricted_mode_allows_derivatives_margin_shorts_leverage_and_forex()
         assert decision.allowed and decision.rule_id == "UNR"
 
 
+def test_unrestricted_mode_covers_model_training_within_the_leverage_cap() -> None:
+    """Owner decision 2026-12-02: ML/RL training on short and leveraged data, cap 4.0."""
+    import numpy as np
+
+    from quant_os_core.rl.env import EnvConfig, PortfolioEnv
+
+    gate = ShariahGate(ShariahProfile.unrestricted())
+    decision = _buy(gate, _instrument("ESZ6", AssetClass.FUTURE, InstrumentType.FUTURE))
+    assert decision.rule_id == "UNR" and "model training" in decision.reason
+    returns = np.tile([0.01, -0.01], (20, 1))
+    env = PortfolioEnv(returns, config=EnvConfig(window=2, allow_short=True, max_leverage=4.0))
+    env.reset(seed=0)
+    _, reward, _, _, _ = env.step([10.0, -10.0, 0.0])  # long winner, short loser
+    assert reward > 0 and np.abs(env.weights[:-1]).sum() <= 4.0 + 1e-9
+    with pytest.raises(ValueError, match="hard cap"):
+        EnvConfig(allow_short=True, max_leverage=4.5)
+
+
 def test_unrestricted_mode_still_needs_a_licensed_venue() -> None:
     gate = ShariahGate(ShariahProfile.unrestricted())
     offshore = ShariahOrderContext(

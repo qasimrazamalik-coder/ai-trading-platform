@@ -349,10 +349,10 @@ SETTINGS: tuple[Setting, ...] = (
         "halal",
         "halal: every buy passes the Shariah gate's sector, AAOIFI ratio and token screens. "
         "conventional: those screens are skipped and trades are NOT halal; futures, options, "
-        "margin and short selling stay blocked. unrestricted: NOT halal, paper and backtest "
-        "only; margin, leverage (max_leverage, default 2, at most 4), short selling, futures, "
-        "options and forex are allowed. Applies at the next start; refused while another "
-        "mode holds positions. Each mode keeps its own state file.",
+        "margin and short selling stay blocked. unrestricted: NOT halal, paper, backtest and "
+        "model training only; margin, leverage (max_leverage, default 2, at most 4), short "
+        "selling, futures, options and forex are allowed. Applies at the next start; refused "
+        "while another mode holds positions. Each mode keeps its own state file.",
         choices=("halal", "conventional", "unrestricted"),
     ),
     Setting(
@@ -381,7 +381,7 @@ SETTINGS: tuple[Setting, ...] = (
         _LIMITS.allow_short,
         "Short selling.",
         "GUARDRAILS rule 3: blocked in halal and conventional modes; allowed in unrestricted "
-        "mode (paper and backtest only)",
+        "mode (paper, backtest and model training only)",
     ),
     _locked(
         "allow_margin",
@@ -389,7 +389,7 @@ SETTINGS: tuple[Setting, ...] = (
         False,
         "Margin accounts and borrowing.",
         "GUARDRAILS rule 2: blocked in halal and conventional modes (riba); allowed in "
-        "unrestricted mode (paper and backtest only)",
+        "unrestricted mode (paper, backtest and model training only)",
     ),
     _locked(
         "blocked_instruments",
