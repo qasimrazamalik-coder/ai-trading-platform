@@ -150,6 +150,8 @@ class ShariahProfile:
     def unrestricted(cls) -> ShariahProfile:
         """Owner decision (2026-12-01): backtesting, paper trading and strategy testing only.
 
+        Owner decision (2026-12-02): model training on the same unrestricted data is allowed.
+
         NOT halal. Every instrument and order type is allowed: futures, options, perpetuals,
         CFDs, forex, leveraged tokens, margin, financing and short selling (R1-R5, R10 and the
         R6, R7, R13 screens are skipped). Only R14 (licensed venue) stays. Leverage is capped
@@ -239,7 +241,10 @@ class ShariahOrderContext:
 
 _ALLOW = ShariahDecision(True, "OK", "passes all applicable Shariah rules")
 _UNRESTRICTED = ShariahDecision(
-    True, "UNR", "unrestricted simulation mode: not screened, not halal, paper and backtest only"
+    True,
+    "UNR",
+    "unrestricted simulation mode: not screened, not halal, "
+    "paper, backtest and model training only",
 )
 
 

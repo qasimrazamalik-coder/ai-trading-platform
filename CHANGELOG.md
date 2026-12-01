@@ -4,6 +4,11 @@
 
 ### Added
 
+- Guardrails (owner decision, 2 Dec 2026): unrestricted simulation mode now also covers ML
+  and RL model training on futures, options, forex, short and leveraged data. Reason: the
+  owner wants research models trained on every market type. Training stays offline, within
+  the 4.0 leverage cap, and such models never feed halal or conventional signals; live rules
+  14-18 are unchanged.
 - Strategy lab, roadmap phase 7:
   - `quant_os_core.lab`: synthetic strategy scenarios (trending, choppy, crash) and a
     walk-forward comparison of five allocators with drift detection and a Monte Carlo
