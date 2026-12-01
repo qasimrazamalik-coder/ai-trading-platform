@@ -172,7 +172,7 @@ Symbols (`config/contracts.json`):
 
 | Symbol | Status | Why |
 |---|---|---|
-| BTC-PERP | tradable | Perpetual, multiplier 1; priced from the BTC-USD series. Funding is charged. |
+| BTC-PERP | tradable | Perpetual, multiplier 1; marked from the BTC-USD spot series (perp basis ignored). Funding is charged at a fixed rate. |
 | SPY | tradable | Spot shares, used for stock shorts; borrow fee accrues on shorts only. |
 | ES | refused | No futures series, and multiplier 50 (the risk engine is not multiplier-aware yet). |
 | GC | refused | No gold futures series (an ETF is only a proxy), and multiplier 100. |
@@ -180,8 +180,10 @@ Symbols (`config/contracts.json`):
 | EURUSD | refused | No forex series, and multiplier 100000. |
 | XAUUSD | refused | No spot gold series, and multiplier 100. |
 
-A symbol becomes tradable only with its own price series and a multiplier of 1. The bot
-never prices a contract with a guess or a proxy.
+A symbol becomes tradable only with a usable price series and a multiplier of 1. The bot
+never invents a price or rescales an ETF into a futures price. One approximation is used on
+purpose: BTC-PERP is marked from BTC-USD spot, so the perp's basis to spot is ignored. The
+backtest report lists it under `unmodelled_costs` as "perp marked from spot (basis ignored)".
 
 ### 5a. Watchdog alerts and broker stops
 

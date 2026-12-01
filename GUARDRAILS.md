@@ -116,7 +116,8 @@ unchanged.
   day trading). Rules 9, 11, 12 and 13 stay in force; daily-loss and drawdown locks use
   marked-to-market equity.
 - **Tradable symbols:** only contracts in `config/contracts.json` with price data and a unit
-  multiplier. Today that is BTC-PERP and SPY. The rest are listed but refused (see
+  multiplier. Today that is BTC-PERP (marked from BTC-USD spot; the perp basis is ignored and
+  listed as an unmodelled cost) and SPY. The rest are listed but refused (see
   `docs/RUNBOOK.md`).
 - **Visible:** the dashboard shows the banner "Unrestricted — not halal, paper only" and
   a warning alert is sent at start.

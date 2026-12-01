@@ -127,6 +127,7 @@ def test_report_records_mode_and_destination() -> None:
     unr = replay(_config("unrestricted"), {"BTC-PERP": _bars(BARS)}, Decimal("1000")).summary()
     assert unr["shariah_mode"] == "unrestricted" and unr["destination"] == "backtest"
     assert "roll spread and slippage: fees only" in unr["unmodelled_costs"]
+    assert "perp marked from spot (basis ignored)" in unr["unmodelled_costs"]
     assert all(isinstance(item, str) for item in unr["unmodelled_costs"])
     assert unr["carry_total"] == "0.0000" and unr["forced_closes"] == 0
     halal = replay(HALAL, {"BTC/USD": _bars(BARS)}, Decimal("1000")).summary()

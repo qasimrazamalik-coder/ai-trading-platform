@@ -57,6 +57,7 @@ UNMODELLED_COSTS = (
     "financing charged as a flat rate on both sides",
     "funding at the spec's fixed rate, not the historical one",
     "margin calls checked at the daily close only",
+    "perp marked from spot (basis ignored)",
 )
 _FORCED_PREFIXES = ("LIQ-", "EXPIRY-")
 
