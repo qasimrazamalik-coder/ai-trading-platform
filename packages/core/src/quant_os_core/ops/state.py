@@ -60,6 +60,7 @@ _CLOSED_TRADE_EXTRAS = (
     "planned_exit",  # the price that triggered the exit
     "confidence",  # the plan's confidence, for calibration
     "position_id",  # parts of one position sold in pieces share it ('' = one row per trade)
+    "carry",  # unrestricted only: funding, financing, borrow, roll and liquidation fees
 )
 
 
@@ -240,6 +241,7 @@ class StateStore:
         planned_exit: Decimal | None = None,
         confidence: Decimal | None = None,
         position_id: str = "",
+        carry: Decimal | None = None,
     ) -> None:
         def text(value: Decimal | None) -> str:
             return "" if value is None else str(value)
@@ -248,8 +250,8 @@ class StateStore:
             db.execute(
                 "INSERT INTO closed_trades(symbol, exit_time, profit_ratio, exit_reason, "
                 "quantity, entry_price, exit_price, cautious_profit_ratio, fees, planned_entry, "
-                "planned_exit, confidence, position_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "planned_exit, confidence, position_id, carry) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     trade.symbol,
                     _iso(trade.exit_time),
@@ -264,6 +266,7 @@ class StateStore:
                     text(planned_exit),
                     text(confidence),
                     position_id,
+                    text(carry),
                 ),
             )
 

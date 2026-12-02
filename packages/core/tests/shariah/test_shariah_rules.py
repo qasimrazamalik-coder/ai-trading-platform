@@ -5,6 +5,7 @@ import pytest
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
 from quant_os_core.shariah import (
     CompanyFinancials,
+    Destination,
     Madhhab,
     ShariahGate,
     ShariahOrderContext,
@@ -46,7 +47,11 @@ def _financials(**kwargs: object) -> CompanyFinancials:
 
 
 def _ctx(**kwargs: object) -> ShariahOrderContext:
-    params: dict[str, object] = {"owned_quantity": Decimal("0"), "free_cash": Decimal("50")}
+    params: dict[str, object] = {
+        "owned_quantity": Decimal("0"),
+        "free_cash": Decimal("50"),
+        "destination": Destination.LIVE,
+    }
     params.update(kwargs)
     return ShariahOrderContext(**params)  # type: ignore[arg-type]
 
@@ -159,7 +164,12 @@ def test_invalid_financials_rejected() -> None:
 
 def test_owner_approved_fund_passes_r6_only_for_listed_etfs() -> None:
     from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
-    from quant_os_core.shariah import ShariahGate, ShariahOrderContext, ShariahProfile
+    from quant_os_core.shariah import (
+        Destination,
+        ShariahGate,
+        ShariahOrderContext,
+        ShariahProfile,
+    )
 
     def etf(symbol: str, asset: AssetClass = AssetClass.ETF) -> Instrument:
         return Instrument(
@@ -173,7 +183,9 @@ def test_owner_approved_fund_passes_r6_only_for_listed_etfs() -> None:
         )
 
     gate = ShariahGate(ShariahProfile(owner_approved_funds=frozenset({"SPSK"})))
-    context = ShariahOrderContext(owned_quantity=Decimal(0), free_cash=Decimal(1000))
+    context = ShariahOrderContext(
+        owned_quantity=Decimal(0), free_cash=Decimal(1000), destination=Destination.LIVE
+    )
 
     def check(instrument: Instrument) -> tuple[bool, str]:
         d = gate.check_order(

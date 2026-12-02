@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from quant_os_core.agents.trade_plan import TradePlan
 from quant_os_core.backtesting.models import OrderSide, OrderType
@@ -36,11 +36,28 @@ def entry_order(
     """Limit buy at the better of the plan's entry and the last price, never chasing.
 
     Returns ``None`` when price has already run more than ``max_chase`` above the planned
-    entry: the reward-to-risk the plan was approved on no longer holds.
+    entry: the reward-to-risk the plan was approved on no longer holds. A short plan is the
+    mirror image: a limit sell, ``None`` once price has fallen more than ``max_chase`` below
+    the entry or the limit is at or above the stop.
     """
 
     if quantity <= 0 or last_price <= 0:
         return None
+    if plan.is_short:
+        floor = plan.entry_price * (Decimal("1") - max_chase)
+        if last_price < floor:
+            return None
+        limit = max(last_price, floor).quantize(tick(last_price), rounding=ROUND_UP)
+        if limit >= plan.stop_loss:
+            return None
+        return BrokerOrderRequest(
+            client_order_id=client_order_id(plan.symbol, OrderSide.SELL, when),
+            instrument_id=instrument_id,
+            side=OrderSide.SELL,
+            quantity=quantity,
+            order_type=OrderType.LIMIT,
+            limit_price=limit,
+        )
     ceiling = plan.entry_price * (Decimal("1") + max_chase)
     if last_price > ceiling:
         return None
@@ -58,14 +75,21 @@ def entry_order(
 
 
 def exit_order(
-    symbol: str, instrument_id: InstrumentId, quantity: Decimal, when: datetime
+    symbol: str,
+    instrument_id: InstrumentId,
+    quantity: Decimal,
+    when: datetime,
+    side: OrderSide = OrderSide.SELL,
 ) -> BrokerOrderRequest:
-    """Exits are market orders: getting out matters more than the last tick."""
+    """Exits are market orders: getting out matters more than the last tick.
+
+    A long exits with a sell; a short exits with a buy to cover (``side=OrderSide.BUY``).
+    """
 
     return BrokerOrderRequest(
-        client_order_id=client_order_id(symbol, OrderSide.SELL, when),
+        client_order_id=client_order_id(symbol, side, when),
         instrument_id=instrument_id,
-        side=OrderSide.SELL,
+        side=side,
         quantity=quantity,
         order_type=OrderType.MARKET,
     )

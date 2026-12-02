@@ -21,7 +21,7 @@ from quant_os_core.agents.pipeline import EntryDecision, EntryPipeline
 from quant_os_core.agents.trade_plan import TradePlan
 from quant_os_core.instruments import Instrument
 from quant_os_core.risk_engine import ClosedTrade, RiskContext, RiskPosition
-from quant_os_core.shariah import CompanyFinancials, CryptoAsset, ShariahOrderContext
+from quant_os_core.shariah import CompanyFinancials, CryptoAsset, Destination, ShariahOrderContext
 
 SignalFn = Callable[[Sequence[Bar]], TradePlan | None]
 
@@ -116,7 +116,11 @@ def simulate(
                     instrument=instrument,
                     financials=financials,
                     crypto_asset=crypto_asset,
-                    account=ShariahOrderContext(owned_quantity=Decimal("0"), free_cash=result.cash),
+                    account=ShariahOrderContext(
+                        owned_quantity=Decimal("0"),
+                        free_cash=result.cash,
+                        destination=Destination.LIVE,
+                    ),
                     risk_context=RiskContext(
                         equity=equity,
                         peak_equity=peak,

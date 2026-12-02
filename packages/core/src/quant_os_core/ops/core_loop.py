@@ -39,14 +39,21 @@ from quant_os_core.backtesting.models import OrderSide, OrderStatus
 from quant_os_core.events import OrderIntent, Side
 from quant_os_core.execution.broker import ExecutionBroker
 from quant_os_core.execution.models import AccountSnapshot, BrokerOrderRequest
+from quant_os_core.execution.sim_derivatives import SimDerivativesBroker
 from quant_os_core.ops.alerts import AlertSink
 from quant_os_core.ops.ledger import Ledger, record_fill_safely
 from quant_os_core.ops.orders import client_order_id
-from quant_os_core.ops.paper_loop import StepReport, UniverseItem
+from quant_os_core.ops.paper_loop import StepReport, UniverseItem, accrue_sim_carry
 from quant_os_core.ops.resilience import CircuitBreaker
 from quant_os_core.ops.state import StateStore
-from quant_os_core.risk_engine import ProtectionManager, RiskContext, RiskEngine, RiskPosition
-from quant_os_core.shariah import ShariahGate, ShariahOrderContext
+from quant_os_core.risk_engine import (
+    ExitReason,
+    ProtectionManager,
+    RiskContext,
+    RiskEngine,
+    RiskPosition,
+)
+from quant_os_core.shariah import Destination, ShariahGate, ShariahOrderContext
 from quant_os_core.strategies.diversified_core import (
     CoreMode,
     RebalanceOrder,
@@ -92,6 +99,8 @@ class CoreRebalancer:
     flatten_on_kill: bool = True
     ledger: Ledger | None = None  # trade and fee ledger; fills are recorded automatically
     invest_new_cash_immediately: bool = False
+    # Where orders go, as the Shariah gate sees it (SIM_PAPER for unrestricted).
+    destination: Destination = Destination.BROKER_PAPER
     broker_breaker: CircuitBreaker = field(
         default_factory=lambda: CircuitBreaker("broker", failure_threshold=3)
     )
@@ -183,6 +192,12 @@ class CoreRebalancer:
     # ---- the step ---------------------------------------------------------------------
     def step(self, now: datetime, bars: Mapping[str, Sequence[Bar]]) -> StepReport:
         report = StepReport(now)
+        # Unrestricted only: carry, roll, expiry and liquidation on the simulated book, after
+        # the bar's marks (run_paper and the backtest feed them first) and before any equity
+        # or holdings are read.
+        self._accrue_carry(now, report)
+        if report.unknown_state:
+            return report
         if self.store.kill_switch_on():
             report.killed = True
             for cid in self._pending_ids():
@@ -244,6 +259,35 @@ class CoreRebalancer:
             self._invest_deposit(now, account, held, bars, report)
         self._record(now, report)
         return report
+
+    def _accrue_carry(self, now: datetime, report: StepReport) -> None:
+        """Run the simulated broker's ``accrue`` once (unrestricted mode only).
+
+        The core keeps its holdings only at the broker, so a forced close (liquidation or
+        expiry) needs no record of its own: it is alerted and the next rebalance works from
+        the broker's holdings. A failed accrual pauses the core for this step.
+        """
+
+        broker = self.broker
+        if not isinstance(broker, SimDerivativesBroker):
+            return
+        try:
+            forced = accrue_sim_carry(broker, now, self.store, report)
+        except Exception as exc:
+            self._alert("critical", "carry failed", f"{exc!r}; core paused", report)
+            report.unknown_state = True
+            return
+        for fill, reason in forced:
+            what = "liquidated" if reason is ExitReason.STOP_LOSS else "expired"
+            symbol = fill.instrument_id.symbol
+            report.exits.append(symbol)
+            self._alert(
+                "critical",
+                what,
+                f"{symbol}: broker closed {fill.quantity} @ {fill.price}; the core rebalances "
+                "from the broker's holdings",
+                report,
+            )
 
     def _setup(self, mode: str, *, legacy: bool = False) -> str:
         """What the targets depend on, as a stable string."""
@@ -406,7 +450,10 @@ class CoreRebalancer:
             quantity=quantity,
             notional=quantity * prices[order.symbol],
             context=ShariahOrderContext(
-                owned_quantity=owned, free_cash=Decimal(0), settled_quantity=owned
+                owned_quantity=owned,
+                free_cash=Decimal(0),
+                destination=self.destination,
+                settled_quantity=owned,
             ),
             financials=item.financials,
             crypto_asset=item.crypto_asset,
@@ -445,7 +492,9 @@ class CoreRebalancer:
             quantity=quantity,
             notional=quantity * price,
             context=ShariahOrderContext(
-                owned_quantity=held.get(symbol, Decimal(0)), free_cash=max(cash_left, Decimal(0))
+                owned_quantity=held.get(symbol, Decimal(0)),
+                free_cash=max(cash_left, Decimal(0)),
+                destination=self.destination,
             ),
             financials=item.financials,
             crypto_asset=item.crypto_asset,

@@ -25,6 +25,7 @@ from quant_os_core.ops.state import StateStore
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahOrderContext,
     ShariahProfile,
@@ -58,7 +59,9 @@ BANK = CompanyFinancials(
     tangible_assets=Decimal("10"),
     shares_outstanding=Decimal("10"),
 )
-CASH = ShariahOrderContext(owned_quantity=Decimal("0"), free_cash=Decimal("1000"))
+CASH = ShariahOrderContext(
+    owned_quantity=Decimal("0"), free_cash=Decimal("1000"), destination=Destination.LIVE
+)
 
 
 def _buy(gate: ShariahGate, instrument: Instrument, **kw: object):  # type: ignore[no-untyped-def]
@@ -96,7 +99,10 @@ def test_conventional_mode_still_blocks_derivatives_margin_shorts_and_leverage()
     assert not _buy(gate, _instrument("BULL", AssetClass.CRYPTO), crypto_asset=leveraged).allowed
     stock = _instrument("BANK", AssetClass.EQUITY)
     margin = ShariahOrderContext(
-        owned_quantity=Decimal("0"), free_cash=Decimal("1000"), margin_enabled=True
+        owned_quantity=Decimal("0"),
+        free_cash=Decimal("1000"),
+        margin_enabled=True,
+        destination=Destination.LIVE,
     )
     assert (
         gate.check_order(
@@ -245,16 +251,28 @@ def test_crypto_cap_and_weighting_are_checked_at_startup() -> None:
 def test_unrestricted_mode_allows_derivatives_margin_shorts_leverage_and_forex() -> None:
     gate = ShariahGate(_profile({"shariah_mode": "unrestricted"}))
     assert not gate.profile.halal and gate.profile.simulation_unrestricted
+    sim = ShariahOrderContext(
+        owned_quantity=Decimal("0"), free_cash=Decimal("1000"), destination=Destination.SIM_PAPER
+    )
     for asset, kind in (
         (AssetClass.EQUITY, InstrumentType.OPTION),
         (AssetClass.CRYPTO, InstrumentType.PERPETUAL),
         (AssetClass.FUTURE, InstrumentType.FUTURE),
         (AssetClass.FOREX, InstrumentType.SPOT),
     ):
-        assert _buy(gate, _instrument("ESZ6", asset, kind)).allowed
+        option = _instrument("ESZ6", asset, kind)
+        decision = gate.check_order(
+            option, is_sell=False, quantity=Decimal("1"), notional=Decimal("100"), context=sim
+        )
+        assert decision.allowed and decision.rule_id == "UNR"
+        # on a live destination the unrestricted profile behaves like conventional mode
+        assert not _buy(gate, option).allowed
     stock = _instrument("BANK", AssetClass.EQUITY)
     margin = ShariahOrderContext(
-        owned_quantity=Decimal("0"), free_cash=Decimal("100"), margin_enabled=True
+        owned_quantity=Decimal("0"),
+        free_cash=Decimal("100"),
+        destination=Destination.SIM_PAPER,
+        margin_enabled=True,
     )
     for is_sell, notional in ((True, "1"), (False, "5000")):  # short, then above free cash
         decision = gate.check_order(
@@ -270,7 +288,10 @@ def test_unrestricted_mode_allows_derivatives_margin_shorts_leverage_and_forex()
 def test_unrestricted_mode_still_needs_a_licensed_venue() -> None:
     gate = ShariahGate(ShariahProfile.unrestricted())
     offshore = ShariahOrderContext(
-        owned_quantity=Decimal("0"), free_cash=Decimal("1000"), venue_licensed=False
+        owned_quantity=Decimal("0"),
+        free_cash=Decimal("1000"),
+        destination=Destination.SIM_PAPER,
+        venue_licensed=False,
     )
     decision = gate.check_order(
         _instrument("SPY", AssetClass.ETF),
@@ -353,21 +374,35 @@ def test_the_unrestricted_profile_itself_refuses_live_trading(
         ShariahProfile.unrestricted()  # any caller, not only the paper runner
 
 
-def test_unrestricted_live_needs_the_exact_third_key(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unrestricted_stays_refused_live_even_with_the_old_third_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Owner decision, 1 Dec 2026: unrestricted is "not live for now". The third key that main
+    briefly accepted (QUANT_OS_LIVE_UNRESTRICTED_ACK) enables nothing."""
+
     from quant_os_core import settings as settings_mod
-    from quant_os_core.shariah.rules import LIVE_UNRESTRICTED_ACK
+    from quant_os_core.ops.run_paper import refuse_unrestricted_if_live
 
-    class LiveWrongKey:
+    old_ack = "I_ACCEPT_LEVERAGE_DERIVATIVES_AND_SHORT_SELLING_RISK"
+
+    class LiveWithThirdKey:
         live_trading_enabled = True
-        live_unrestricted_ack = "yes"
+        live_unrestricted_ack = old_ack
 
-    class LiveThirdKey:
-        live_trading_enabled = True
-        live_unrestricted_ack = LIVE_UNRESTRICTED_ACK
-
-    monkeypatch.setattr(settings_mod, "get_settings", lambda: LiveWrongKey())
-    with pytest.raises(ValueError, match="live_unrestricted_ack"):
+    monkeypatch.setattr(settings_mod, "get_settings", lambda: LiveWithThirdKey())
+    with pytest.raises(ValueError, match="paper and backtest only"):
         ShariahProfile.unrestricted()
-    monkeypatch.setattr(settings_mod, "get_settings", lambda: LiveThirdKey())
-    profile = ShariahProfile.unrestricted()
-    assert profile.simulation_unrestricted and not profile.halal
+    with pytest.raises(ValueError, match="paper and backtest only"):
+        _profile({"shariah_mode": "unrestricted"})
+    # the real settings object has no third key and the runner refuses before building
+    monkeypatch.setenv("QUANT_OS_ENV", "production")
+    monkeypatch.setenv("QUANT_OS_LIVE_TRADING_ENABLED", "true")
+    monkeypatch.setenv("QUANT_OS_LIVE_TRADING_ACK", "I_UNDERSTAND_REAL_MONEY_RISK")
+    monkeypatch.setenv("QUANT_OS_LIVE_UNRESTRICTED_ACK", old_ack)
+    assert not hasattr(settings_mod.Settings(), "live_unrestricted_ack")
+    with pytest.raises(SystemExit, match="paper and backtest only"):
+        refuse_unrestricted_if_live({"shariah_mode": "unrestricted"})
+    # and the gate keeps a live destination conventional for an unrestricted profile
+    gate = ShariahGate(ShariahProfile(halal=False, simulation_unrestricted=True))
+    option = _instrument("SPY", AssetClass.EQUITY, InstrumentType.OPTION)
+    assert not _buy(gate, option).allowed

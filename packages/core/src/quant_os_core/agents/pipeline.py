@@ -97,9 +97,11 @@ class EntryPipeline:
         quantity = size_plan(plan, self.governor.policy, risk_context.equity, account.free_cash)
         if quantity <= 0:
             return stop("sizing", "size rounds to zero for this account")
+        # A short entry sells units not owned: the gate allows it only off-live in unrestricted
+        # mode (rule UNR) and refuses it everywhere else (R4).
         shariah = self.shariah.check_order(
             instrument,
-            is_sell=False,
+            is_sell=plan.is_short,
             quantity=quantity,
             notional=quantity * plan.entry_price,
             context=account,
@@ -135,7 +137,7 @@ class EntryPipeline:
             source=self.strategy_id,
             strategy_id=self.strategy_id,
             symbol=plan.symbol,
-            side=Side.BUY,
+            side=Side.SELL if plan.is_short else Side.BUY,
             quantity=quantity,
             limit_price=plan.entry_price,
         )

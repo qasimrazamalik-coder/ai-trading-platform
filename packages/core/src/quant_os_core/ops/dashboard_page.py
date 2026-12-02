@@ -10,8 +10,8 @@ PAGE = """<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8">
 <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600;750&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap" rel="stylesheet">
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
-:root{--bg:#eef1f3;--panel:#fff;--ink:#1b2a33;--soft:#5b6b74;--line:#d5dde1;--up:#1f7a6b;--down:#b4442e;--act:#3b4ba8;--gold:#9a7622;--r:6px}
-@media (prefers-color-scheme:dark){:root{--bg:#15212a;--panel:#1c2b35;--ink:#e3e9ec;--soft:#9aabb4;--line:#2c3e49;--up:#4cb8a3;--down:#e0775f;--act:#8f9cf0;--gold:#d8b35a}}
+:root{--bg:#eef1f3;--panel:#fff;--ink:#1b2a33;--soft:#5b6b74;--line:#d5dde1;--up:#1f7a6b;--down:#b4442e;--act:#3b4ba8;--gold:#9a7622;--banner:#b4442e;--r:6px}
+@media (prefers-color-scheme:dark){:root{--bg:#15212a;--panel:#1c2b35;--ink:#e3e9ec;--soft:#9aabb4;--line:#2c3e49;--up:#4cb8a3;--down:#e0775f;--act:#8f9cf0;--gold:#d8b35a;--banner:#a63d29}}
 *{box-sizing:border-box}html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.5 "Public Sans",system-ui,sans-serif;font-variant-numeric:tabular-nums}
 html[lang=ar] body{font-family:"Noto Naskh Arabic","Public Sans",system-ui,sans-serif;line-height:1.75}
@@ -19,7 +19,7 @@ html[lang=ur] body{font-family:"Noto Nastaliq Urdu","Noto Naskh Arabic","Public 
 html[lang=ur] h2,html[lang=ur] h3,html[lang=ur] nav h1{line-height:2}
 .app{display:grid;grid-template-columns:210px minmax(0,1fr);min-height:100vh}
 nav{padding:20px 14px;border-inline-end:1px solid var(--line);position:sticky;top:0;height:100vh;overflow-y:auto}
-nav h1{font-size:19px;font-weight:750;margin:0 0 4px}nav p{color:var(--soft);font-size:13px;margin:0 0 20px}
+nav h1{font-size:19px;font-weight:750;margin:0 0 4px}nav p{color:var(--soft);font-size:13px;margin:0 0 20px}nav p.banner{background:var(--banner);color:#fff;font-weight:650;padding:6px 8px;border-radius:6px}nav p.banner[hidden]{display:none}
 nav button{display:block;width:100%;text-align:start;background:none;border:0;color:var(--ink);font:inherit;padding:9px 10px;border-radius:var(--r);cursor:pointer}
 nav button[aria-current=page]{background:var(--panel);font-weight:600;box-shadow:inset 3px 0 0 var(--act)}
 [dir=rtl] nav button[aria-current=page]{box-shadow:inset -3px 0 0 var(--act)}
@@ -77,7 +77,7 @@ footer{color:var(--soft);font-size:13px;border-top:1px solid var(--line);padding
 @media (max-width:760px){.app{grid-template-columns:minmax(0,1fr)}nav{position:static;height:auto;border-inline-end:0;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px;align-items:center}nav h1,nav p{width:100%}nav p{margin-bottom:8px}nav button{width:auto}nav button[aria-current=page],[dir=rtl] nav button[aria-current=page]{box-shadow:inset 0 -3px 0 var(--act)}.prefs{width:100%;grid-template-columns:1fr 1fr;margin-top:8px}#rate{grid-column:1/-1}.chart{height:260px}.set{grid-template-columns:minmax(0,1fr)}.btbar input{width:96px}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
 </style></head><body><div class="app">
-<nav aria-label="Sections" data-ia="nav_label"><h1 data-i="app_title">Halal Desk</h1><p id="mode">Paper trading</p>
+<nav aria-label="Sections" data-ia="nav_label"><h1 data-i="app_title">Halal Desk</h1><p id="mode">Paper trading</p><p id="banner" class="banner" role="status" data-i="banner_unrestricted" hidden>Unrestricted — not halal, paper only</p>
 <button data-tab="overview" aria-current="page" data-i="tab_overview">Overview</button>
 <button data-tab="backtests" data-i="tab_backtests">Backtests</button>
 <button data-tab="charts" data-i="tab_charts">Charts</button>
@@ -233,7 +233,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const N=v=>`<bdi class="n">${esc(v)}</bdi>`;
 const pct=x=>x==null||isNaN(x)?"\\u2013":(x*100).toFixed(1)+"%";const num=x=>x==null||x===""||isNaN(x)?"\\u2013":Number(x).toFixed(2);
 const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
-const EN={kpi_mode:"Mode",mode_halal:"Halal",mode_conventional:"Conventional (not halal)",mode_unrestricted:"Unrestricted (not halal, paper only)",kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
+const EN={kpi_mode:"Mode",mode_halal:"Halal",mode_conventional:"Conventional (not halal)",mode_unrestricted:"Unrestricted (not halal)",kpi_cautious_mean:"Cautious mean trade",kpi_fees_paid:"Fees paid",tip_cautious:"spread and slippage taken off both fills; judge the strategy on this"};
 let I={lang:"en",dir:"ltr",speech:"en-US",strings:{}};const t=(k,v)=>{let s=I.strings[k]??EN[k]??k;for(const n in v||{})s=s.split("{"+n+"}").join(v[n]);return s};
 const GATES=["plan","edge","sizing","cost_guard","shariah","protections","governor","council","risk"];
 const charts={};let last=null,FX=null,cur=store.get("qos.cur")||"PKR";
@@ -250,7 +250,7 @@ function state(s){last=s;
  $("mode").textContent=s.kill_switch?t("mode_kill"):t("mode_paper");
  const m=s.metrics||{};const eq=s.equity.length?s.equity[s.equity.length-1][1]:null;
  const tone=x=>x==null?"":x>=0?"pos":"neg";
- const conv=s.shariah_mode!=="halal";const mk=s.shariah_mode==="unrestricted"?"mode_unrestricted":conv?"mode_conventional":"mode_halal";const k=[["kpi_mode",t(mk),conv?"neg":"pos"],["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),tone(m.total_return)],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_cautious_mean",pct(s.cautious_mean_trade),tone(s.cautious_mean_trade),"tip_cautious"],["kpi_fees_paid",s.fees_paid==null?"\\u2013":money(Number(s.fees_paid)),""],["kpi_open_positions",String(s.positions.length),""]];
+ $("banner").hidden=s.shariah_mode!=="unrestricted";const md=s.shariah_mode==="unrestricted"||s.shariah_mode==="conventional"?s.shariah_mode:"halal";const k=[["kpi_mode",t("mode_"+md),md==="halal"?"pos":"neg"],["kpi_equity",money(eq),""],["kpi_total_return",pct(m.total_return),tone(m.total_return)],["kpi_worst_drop",pct(s.max_drawdown),"neg"],["kpi_sharpe",num(m.sharpe),""],["kpi_win_rate",pct(s.win_rate),""],["kpi_cautious_mean",pct(s.cautious_mean_trade),tone(s.cautious_mean_trade),"tip_cautious"],["kpi_fees_paid",s.fees_paid==null?"\\u2013":money(Number(s.fees_paid)),""],["kpi_open_positions",String(s.positions.length),""]];
  $("kpis").innerHTML=k.map(([l,v,c,tip])=>`<div class="kpi"${tip?` title="${esc(t(tip))}"`:""}><b class="${c}">${N(v)}</b><span>${esc(t(l))}</span>${tip?`<small class="tip">${esc(t(tip))}</small>`:""}</div>`).join("");
  const b=s.blocked_by||{};$("ladder").innerHTML=GATES.filter(g=>g in b||["shariah","risk","protections"].includes(g)).map(g=>`<div class="rung ${b[g]?"hit":""}"><strong>${N(b[g]||0)}</strong><small>${esc(t("gate_"+g))}</small></div>`).join("");
  if(LC&&s.equity.length>1){charts.eq=charts.eq||mk("eq");charts.dd=charts.dd||mk("dd");
@@ -258,7 +258,7 @@ function state(s){last=s;
   charts.eqs.setData(dedupe(s.equity.map(([t,v])=>({time:day(t),value:v}))));charts.dds.setData(dedupe(s.equity.map(([t],i)=>({time:day(t),value:s.drawdown[i]*100}))));
  }else if(!s.equity.length){$("eq").innerHTML=`<p class="empty">${esc(t("empty_equity"))}</p>`}else if(!LC)noLib("eq");
  const th=ks=>ks.map(x=>`<th>${esc(t(x))}</th>`).join("");
- $("positions").innerHTML=s.positions.length?`<table><thead><tr>${th(["th_symbol","th_quantity","th_entry","th_stop","th_value","th_since"])}</tr></thead><tbody>${s.positions.map(p=>`<tr><td>${N(p.symbol)}</td><td>${N(p.quantity)}</td><td>${N(p.entry)}</td><td>${N(p.stop)}</td><td>${N(money(Number(p.quantity)*Number(p.entry)))}</td><td>${N(day(p.since))}</td></tr>`).join("")}</tbody></table>`:`<p class="empty">${esc(t("empty_positions"))}</p>`;
+ $("positions").innerHTML=s.positions.length?`<table><thead><tr>${th(["th_symbol","th_side","th_quantity","th_entry","th_stop","th_value","th_since"])}</tr></thead><tbody>${s.positions.map(p=>`<tr><td>${N(p.symbol)}</td><td>${esc(t(p.direction==="short"?"side_short":"side_long"))}<br><small class="muted">${esc(t(p.extreme_kind==="low"?"extreme_low":"extreme_high"))} ${N(p.extreme)}</small></td><td>${N(p.quantity)}</td><td>${N(p.entry)}</td><td>${N(p.stop)}</td><td>${N(money(Number(p.quantity)*Number(p.entry)))}</td><td>${N(day(p.since))}</td></tr>`).join("")}</tbody></table>`:`<p class="empty">${esc(t("empty_positions"))}</p>`;
  breakdown(s.breakdown,"psym","preason","pdist");$("pclosed").innerHTML=tradeTable(s.closed||[]);
  $("events").innerHTML=s.events.length?`<table><tbody>${s.events.slice(0,12).map(e=>`<tr><td>${N(String(e.time||"").slice(0,16))}</td><td>${esc(e.level)}</td><td dir="auto">${esc(e.message)}</td></tr>`).join("")}</tbody></table>`:`<p class="empty">${esc(t("empty_events"))}</p>`;
  $("qt").innerHTML=Object.entries(s.formulas||{}).map(([n,[f,why]])=>{const v=m[n];const pc=["total_return","cagr","volatility","max_drawdown","win_rate","expectancy"].includes(n);return `<tr><td>${esc(I.strings["m_"+n]||n.replace("_"," "))}</td><td>${N(pc?pct(v):num(v))}</td><td><code>${esc(f)}</code></td><td>${esc(I.strings["w_"+n]||why)}</td></tr>`}).join("");

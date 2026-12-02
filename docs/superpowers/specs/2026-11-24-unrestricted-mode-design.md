@@ -116,7 +116,7 @@ chose approach A below.
   trading), daily loss, drawdown and stop-streak locks (rule 11), no pyramiding and daily cap
   (rule 12), unknown state blocks entries (rule 13).
 - Changed: leverage cap comes from a new setting `unrestricted.max_leverage`, default 2.0,
-  hard ceiling 5.0 in code. Position cap measured on notional exposure, not cash.
+  hard ceiling 4.0 in code (reconciled with main, 1 Dec 2026). Position cap measured on notional exposure, not cash.
 - Shorts use the same stop/target rules, mirrored.
 
 ### 7. Data and markets

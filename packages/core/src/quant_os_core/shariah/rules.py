@@ -16,6 +16,19 @@ from enum import StrEnum
 
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentType
 from quant_os_core.risk_engine import RiskLimits
+from quant_os_core.risk_engine.models import MAX_LEVERAGE_CEILING
+from quant_os_core.risk_engine.models import (
+    unrestricted_risk_limits as unrestricted_risk_limits,  # re-export: one factory
+)
+
+
+class Destination(StrEnum):
+    """Where an order would go. Only ``LIVE`` is real money."""
+
+    BACKTEST = "backtest"
+    SIM_PAPER = "sim_paper"
+    BROKER_PAPER = "broker_paper"
+    LIVE = "live"
 
 
 class Madhhab(StrEnum):
@@ -114,7 +127,8 @@ class ShariahProfile:
     owner_approved_funds: frozenset[str] = field(default_factory=frozenset)
     # False only for the owner's conventional (non-halal) mode; see ``conventional``.
     halal: bool = True
-    # True only for the owner's unrestricted simulation mode; see ``unrestricted``.
+    # True only for the owner's unrestricted mode (see ``unrestricted``): the gate relaxes
+    # every rule except R14 when the destination is not ``Destination.LIVE``.
     simulation_unrestricted: bool = False
 
     def __post_init__(self) -> None:
@@ -148,28 +162,24 @@ class ShariahProfile:
 
     @classmethod
     def unrestricted(cls) -> ShariahProfile:
-        """Owner decision (2026-12-01): backtesting, paper trading and strategy testing only.
+        """Owner decisions (2026-12-01): backtesting, paper trading and strategy testing only.
 
-        NOT halal. Every instrument and order type is allowed: futures, options, perpetuals,
-        CFDs, forex, leveraged tokens, margin, financing and short selling (R1-R5, R10 and the
-        R6, R7, R13 screens are skipped). Only R14 (licensed venue) stays. Leverage is capped
-        by ``unrestricted_risk_limits`` and every other risk rule stays in force.
+        NOT halal. Off ``Destination.LIVE`` every instrument and order type is allowed:
+        futures, options, perpetuals, CFDs, forex, leveraged tokens, margin, financing and
+        short selling (R1-R5, R10 and the R6, R7, R13 screens are skipped). Only R14
+        (licensed venue) stays. On ``Destination.LIVE`` the gate behaves exactly like
+        :meth:`conventional`. Leverage is capped by ``unrestricted_risk_limits`` and every
+        other risk rule stays in force.
 
-        Live use needs a third key on top of the two-key interlock (GUARDRAILS rule 17a):
-        ``live_unrestricted_ack`` must equal ``LIVE_UNRESTRICTED_ACK``. Without it, raises
-        ``ValueError`` when live trading is enabled, so every caller inherits the check.
+        The mode never trades live ("not live for now", owner, 1 Dec 2026). Raises
+        ``ValueError`` when live trading is enabled, so every caller inherits the check; no
+        environment variable or extra key changes that.
         """
 
         from quant_os_core.settings import get_settings
 
-        settings = get_settings()
-        if settings.live_trading_enabled and (
-            getattr(settings, "live_unrestricted_ack", "") != LIVE_UNRESTRICTED_ACK
-        ):
-            raise ValueError(
-                "shariah_mode 'unrestricted' is paper and backtest only unless "
-                "live_unrestricted_ack is set; live is on"
-            )
+        if get_settings().live_trading_enabled:
+            raise ValueError("shariah_mode 'unrestricted' is paper and backtest only; live is on")
         return cls(
             madhhab=Madhhab.PERMISSIVE_SPOT_CRYPTO,
             allow_pre_settlement_resale=True,
@@ -231,6 +241,7 @@ class ShariahOrderContext:
 
     owned_quantity: Decimal
     free_cash: Decimal
+    destination: Destination
     margin_enabled: bool = False
     financing_charge_rate: Decimal = Decimal("0")
     venue_licensed: bool = True
@@ -238,9 +249,7 @@ class ShariahOrderContext:
 
 
 _ALLOW = ShariahDecision(True, "OK", "passes all applicable Shariah rules")
-_UNRESTRICTED = ShariahDecision(
-    True, "UNR", "unrestricted simulation mode: not screened, not halal, paper and backtest only"
-)
+_UNRESTRICTED = ShariahDecision(True, "UNR", "unrestricted paper/backtest: not halal")
 
 
 class ShariahGate:
@@ -249,8 +258,13 @@ class ShariahGate:
     def __init__(self, profile: ShariahProfile | None = None) -> None:
         self.profile = profile or ShariahProfile()
 
-    def check_instrument(self, instrument: Instrument) -> ShariahDecision:
-        if self.profile.simulation_unrestricted:
+    def _relaxed(self, destination: Destination) -> bool:
+        return self.profile.simulation_unrestricted and destination is not Destination.LIVE
+
+    def check_instrument(
+        self, instrument: Instrument, destination: Destination = Destination.LIVE
+    ) -> ShariahDecision:
+        if self._relaxed(destination):
             return _UNRESTRICTED
         if instrument.instrument_type in BLOCKED_INSTRUMENT_TYPES:
             return ShariahDecision(
@@ -323,13 +337,13 @@ class ShariahGate:
         financials: CompanyFinancials | None = None,
         crypto_asset: CryptoAsset | None = None,
     ) -> ShariahDecision:
-        if self.profile.simulation_unrestricted:  # only the venue rule stays (R14)
+        if self._relaxed(context.destination):  # only the venue rule stays (R14)
             if not context.venue_licensed:
                 return ShariahDecision(
                     False, "R14", "venue is not licensed in the user's jurisdiction"
                 )
             return _UNRESTRICTED
-        instrument_decision = self.check_instrument(instrument)
+        instrument_decision = self.check_instrument(instrument, context.destination)
         # Selling an already-owned asset to exit is always allowed, even if it was delisted
         # from the compliant list; buying more is not.
         exiting_owned = is_sell and quantity <= context.owned_quantity
@@ -426,33 +440,8 @@ def halal_risk_limits(**overrides: Decimal) -> RiskLimits:
     )
 
 
-MAX_UNRESTRICTED_LEVERAGE = Decimal("4.0")  # Reg T intraday ceiling; owner decision 2026-12-01
-# Third key for live unrestricted trading (GUARDRAILS rule 17a, owner decision 2026-12-01).
-LIVE_UNRESTRICTED_ACK = "I_ACCEPT_LEVERAGE_DERIVATIVES_AND_SHORT_SELLING_RISK"
-
-
-def unrestricted_risk_limits(
-    leverage: Decimal = Decimal("2.0"), **overrides: Decimal
-) -> RiskLimits:
-    """Risk limits for the unrestricted simulation mode: shorts on, leverage up to 4x.
-
-    Default 2x (Reg T overnight). Position, daily-loss and drawdown limits match halal mode.
-    """
-
-    if not Decimal("1.0") <= leverage <= MAX_UNRESTRICTED_LEVERAGE:
-        raise ValueError(f"leverage must be between 1.0 and {MAX_UNRESTRICTED_LEVERAGE}")
-    params: dict[str, Decimal] = {
-        "max_position_fraction": Decimal("0.20"),
-        "max_daily_loss_fraction": Decimal("0.03"),
-        "max_drawdown_fraction": Decimal("0.15"),
-    }
-    params.update(overrides)
-    return RiskLimits(
-        max_gross_leverage=leverage,
-        max_net_leverage=leverage,
-        allow_short=True,
-        **params,  # type: ignore[arg-type]
-    )
+# One leverage ceiling and one factory for the unrestricted mode, defined next to RiskLimits.
+MAX_UNRESTRICTED_LEVERAGE = MAX_LEVERAGE_CEILING
 
 
 def purification_amount(financials: CompanyFinancials, shares_held: Decimal) -> Decimal:

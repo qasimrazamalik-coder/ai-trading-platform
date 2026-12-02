@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased - unrestricted mode (branch feat/unrestricted-mode)
+
+### Added
+
+- `shariah_mode` = `unrestricted`, owner decision 2026-11-24. Reason: the owner asked to
+  trade futures, perpetuals, CFDs, forex, short selling and margin in backtests and paper
+  trading, to compare strategies on every market. Not halal; paper and backtest only.
+- Shariah gate `Destination`: unrestricted orders pass only when the destination is not live
+  (rule `UNR`); on live the profile behaves like conventional mode.
+- `execution/live_wall.py`: a settings-free wall in every live adapter that refuses non-spot,
+  short and margin orders. The loop refuses to start in unrestricted mode while live trading
+  is enabled.
+- `execution/sim_derivatives.py`: simulated broker with signed positions, margin, funding,
+  financing, borrow fees, roll and expiry, and liquidation. All unrestricted orders go here.
+- `config/contracts.json`: contract specs. Only BTC-PERP and SPY are tradable now (price data
+  and multiplier 1); ES, GC, CL, EURUSD and XAUUSD are listed but refused.
+- Risk limits for unrestricted mode: `unrestricted.max_leverage` (default 2.0, ceiling 4.0),
+  20% position cap on absolute notional, short plans, marked-to-market loss locks.
+- Unrestricted backtests with carry costs; the report adds destination, unmodelled costs,
+  carry total and forced closes.
+- Separate state file `state/trading.unrestricted.db`. Dashboard banner, short positions
+  shown as short, leverage setting label (English, Urdu, Arabic).
+
+### Rollback note
+
+- `TradePlan.direction` (`"long"` or `"short"`) is now written into every stored plan,
+  halal and conventional included. Older code reads plans with `extra="forbid"`, so after
+  rolling back to a commit before this branch it refuses those rows (open positions and
+  pending entries in the state files). Before rolling back, close every position and let
+  pending entries finish or cancel them, or strip `"direction"` from the stored plan JSON.
+  The new `closed_trades.carry` column and `carry_booked:*` keys are ignored by older code.
+
+### Merged with main's unrestricted simulation mode (1 Dec 2026)
+
+- One unrestricted design: main's `ShariahProfile.unrestricted()` / `simulation_unrestricted`
+  names and `trading.unrestricted.db` state file, with this branch's destination-aware gate
+  (relaxed only off `Destination.LIVE`, R14 kept), simulated broker and live wall.
+- One leverage ceiling, 4.0 (`MAX_LEVERAGE_CEILING`, main's stricter cap); default 2.0. The
+  config may give `unrestricted.max_leverage` or the top-level `max_leverage`; the lower wins.
+- **Removed:** the third key for live unrestricted trading (`QUANT_OS_LIVE_UNRESTRICTED_ACK`,
+  `Settings.live_unrestricted_ack`, `LIVE_UNRESTRICTED_ACK`, GUARDRAILS rule 17a as written
+  on 1 Dec 2026). **Reason:** owner decision in chat, 1 Dec 2026: unrestricted mode is "not
+  live for now". Rule 17a now says unrestricted is paper and backtest only; rule 17b (DEX
+  signing) is scoped to halal and conventional modes. Tests:
+  `test_unrestricted_stays_refused_live_even_with_the_old_third_key`.
+
+### Changed
+
+- GUARDRAILS.md: new section "Unrestricted mode (owner decisions, 24 Nov and 1 Dec 2026)". Rule 8
+  (leverage 1.0) and the cash basis of rule 10 are scoped to halal and conventional mode.
+  On live, rules 1-3, 6 and 7 hold in every mode; the rule 4 and 5 screens apply in halal
+  mode only (conventional skips them, unrestricted on live behaves like conventional). No
+  halal rule was changed.
+- Dashboard note: futures, margin and short selling are blocked on live in every mode;
+  only unrestricted mode allows them, in simulation.
+
 ## Unreleased — halal agent layer (branch feat/halal-council-protections)
 
 ### Added
@@ -144,7 +200,8 @@
   **Reason:** the owner is releasing the project as open-source research and wants every
   method testable live, while an install that sets no keys stays paper only. Halal and
   conventional modes are unchanged. Test:
-  `test_unrestricted_live_needs_the_exact_third_key`.
+  `test_unrestricted_live_needs_the_exact_third_key`. **Superseded and removed on 1 Dec 2026**
+  (owner: unrestricted is "not live for now"); see the unrestricted-mode section above.
 - Research desk (`quant_os_core.desk`, design in `docs/AGENT_ORG.md`): hypothesis ledger with
   fingerprint and embedding dedup so a dead idea is never retested, trial counter for the
   deflated Sharpe, rewrite budget (3) and a holdout that can be opened once; a curator that

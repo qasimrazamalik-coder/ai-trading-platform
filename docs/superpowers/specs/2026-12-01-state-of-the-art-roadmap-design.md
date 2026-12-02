@@ -36,7 +36,7 @@ live, with a frontend that drives it.
 
 ## Constraints
 
-GUARDRAILS.md (rules 17a/17b added 2026-12-01: unrestricted live needs a third key; DEX signs
+GUARDRAILS.md (rules 17a/17b, 2026-12-01: unrestricted is paper and backtest only; DEX signs
 only behind the interlock). Python 3.12, NumPy core with optional extras (`ml`, `dl`, new
 `rl`, `chain`); CI coverage >= 94%; money is `Decimal`; no network in tests.
 

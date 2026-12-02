@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,8 @@ from quant_os_core.agents.pipeline import EntryPipeline
 from quant_os_core.agents.profit_engine import CostModel, RiskDial, dial_policy
 from quant_os_core.agents.simulator import ExitPolicy
 from quant_os_core.agents.trade_plan import PlanGovernor, PlanPolicy
+from quant_os_core.execution.contracts import load_contracts
+from quant_os_core.execution.sim_derivatives import SimDerivativesBroker, stored_book
 from quant_os_core.instruments import AssetClass, Instrument, InstrumentId, InstrumentType
 from quant_os_core.market_data.free_sources import AlpacaBars, AlpacaCryptoBars
 from quant_os_core.ops.alerts import AlertSink, MultiSink, NtfySink, StoreSink, WebhookSink
@@ -48,13 +50,17 @@ from quant_os_core.ops.signals import (
 from quant_os_core.ops.state import StateStore
 from quant_os_core.ops.watchdogs import default_watchdogs
 from quant_os_core.risk_engine import RiskEngine, RiskLimits, default_protections
+from quant_os_core.risk_engine.models import (
+    UNRESTRICTED_DEFAULT_LEVERAGE,
+    unrestricted_risk_limits,
+)
 from quant_os_core.shariah import (
     CompanyFinancials,
     CryptoAsset,
+    Destination,
     ShariahGate,
     ShariahProfile,
     halal_risk_limits,
-    unrestricted_risk_limits,
 )
 from quant_os_core.strategies.diversified_core import CoreMode
 
@@ -169,14 +175,22 @@ def shariah_mode(config: dict[str, Any]) -> str:
 
 
 def state_path(config: dict[str, Any], mode: str | None = None) -> Path:
-    """The state file for a mode: conventional trades never share a file with halal ones,
+    """The state file for a mode: non-halal trades never share a file with halal ones,
     so zakat, purification and the halal track record stay clean."""
 
     base = Path(config.get("state", "state/trading.db"))
-    mode = mode or shariah_mode(config)
-    if mode != "halal":  # each non-halal mode keeps its own file
-        return base.with_name(f"{base.stem}.{mode}{base.suffix}")
+    chosen = mode or shariah_mode(config)
+    if chosen != "halal":  # each non-halal mode keeps its own file
+        return base.with_name(f"{base.stem}.{chosen}{base.suffix}")
     return base
+
+
+def paper_destination(config: dict[str, Any]) -> Destination:
+    """Where this config's orders go: the simulator for unrestricted, Alpaca paper otherwise."""
+
+    if shariah_mode(config) == "unrestricted":
+        return Destination.SIM_PAPER
+    return Destination.BROKER_PAPER
 
 
 def _mode_marker(config: dict[str, Any]) -> Path:
@@ -184,6 +198,11 @@ def _mode_marker(config: dict[str, Any]) -> Path:
 
     base = state_path(config, "halal")
     return base.with_name(f"{base.stem}.mode")
+
+
+def _previous_mode(config: dict[str, Any]) -> str:
+    marker = _mode_marker(config)
+    return marker.read_text("utf-8").strip() if marker.exists() else "halal"
 
 
 def check_account_owner(config: dict[str, Any], broker: Any) -> None:
@@ -196,7 +215,7 @@ def check_account_owner(config: dict[str, Any], broker: Any) -> None:
 
     mode = shariah_mode(config)
     marker = _mode_marker(config)
-    previous = marker.read_text("utf-8").strip() if marker.exists() else "halal"
+    previous = _previous_mode(config)
     if previous != mode:
         if broker is None:  # nothing to check against: fail closed
             raise SystemExit(f"cannot switch from {previous} to {mode} mode: no broker to check")
@@ -211,6 +230,32 @@ def check_account_owner(config: dict[str, Any], broker: Any) -> None:
             )
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(mode, "utf-8")
+
+
+def owner_check_broker(config: dict[str, Any], trader: Any) -> Any:
+    """The broker account ``check_account_owner`` must see for this start.
+
+    Unrestricted trades only the simulated book, so on a switch into it the account to check
+    is the Alpaca paper account the other modes share: their positions must be closed there
+    first. The sim book itself is checked from its state file by ``check_mode_switch`` when
+    leaving unrestricted.
+    """
+
+    broker = getattr(trader, "broker", None)
+    if not isinstance(broker, SimDerivativesBroker):
+        return broker
+    previous = _previous_mode(config)
+    if previous == shariah_mode(config):
+        return broker  # no switch: check_account_owner looks at nothing
+    try:
+        return AlpacaPaperBroker(
+            os.environ.get("APCA_API_KEY_ID", ""), os.environ.get("APCA_API_SECRET_KEY", "")
+        )
+    except ValueError as exc:
+        raise SystemExit(
+            f"cannot switch from {previous} to {shariah_mode(config)} mode: cannot check the "
+            f"Alpaca paper account for {previous} positions ({exc})"
+        ) from exc
 
 
 def resolved_state(config_path: Path) -> Path:
@@ -233,14 +278,21 @@ def check_mode_switch(config: dict[str, Any]) -> None:
 
     mode = shariah_mode(config)
     for other_mode in MODES:
+        if other_mode == mode:
+            continue
         other = state_path(config, other_mode)
-        if other_mode == mode or not other.exists():
+        if not other.exists():
             continue
         previous = StateStore(other)
         held = [s.position.plan.symbol for s in previous.open_positions()]
         waiting = [p["symbol"] for p in previous.pending()]
         if previous.get_value("core:pending") not in ("", "{}", "[]"):
             waiting.append("core rebalance")
+        if other_mode == "unrestricted":  # the simulated book lives in the same file
+            book_held, book_orders = stored_book(previous)
+            held += [symbol for symbol in book_held if symbol not in held]
+            if book_orders:
+                waiting.append(f"{book_orders} simulated order(s)")
         if held or waiting:
             raise SystemExit(
                 f"cannot start in {mode} mode: the {other_mode} mode still holds "
@@ -272,41 +324,55 @@ def _profile(config: dict[str, Any]) -> ShariahProfile:
     )
 
 
+def unrestricted_max_leverage(config: dict[str, Any]) -> Decimal:
+    """The one leverage value the broker and the risk limits both use in unrestricted mode.
+
+    Read from ``unrestricted.max_leverage`` or the top-level ``max_leverage``; when both are
+    set the lower one wins. Default 2.0; ``unrestricted_risk_limits`` and the simulated broker
+    refuse anything above ``MAX_LEVERAGE_CEILING`` (4.0).
+    """
+
+    nested = config.get("unrestricted") or {}
+    found = [where["max_leverage"] for where in (nested, config) if "max_leverage" in where]
+    values: list[Decimal] = []
+    for raw in found or [UNRESTRICTED_DEFAULT_LEVERAGE]:
+        try:
+            if isinstance(raw, bool) or raw is None:
+                raise InvalidOperation
+            value = Decimal(str(raw).strip())
+            if not value.is_finite():
+                raise InvalidOperation
+        except InvalidOperation:
+            raise ValueError(f"unrestricted.max_leverage must be a number, got {raw!r}") from None
+        values.append(value)
+    return min(values)
+
+
 def _risk_limits(config: dict[str, Any]) -> RiskLimits:
     """Mode risk limits, tightened (never loosened) by the owner's settings.
 
-    Unrestricted mode takes ``max_leverage`` (default 2.0, at most 4.0) and allows shorts.
+    Unrestricted mode swaps in ``unrestricted_risk_limits`` (leverage from
+    ``unrestricted_max_leverage``: default 2.0, at most 4.0; shorts allowed); halal and
+    conventional are unchanged.
     """
 
-    unrestricted = shariah_mode(config) == "unrestricted"
-    base = (
-        unrestricted_risk_limits(Decimal(str(config.get("max_leverage", "2.0"))))
-        if unrestricted
-        else halal_risk_limits()
-    )
+    base = halal_risk_limits()
     tighter = config.get("risk_overrides") or {}
-    if unrestricted:
-        return replace(
-            base,
-            max_daily_loss_fraction=min(
-                base.max_daily_loss_fraction,
-                Decimal(str(tighter.get("max_daily_loss_fraction", base.max_daily_loss_fraction))),
-            ),
-            max_drawdown_fraction=min(
-                base.max_drawdown_fraction,
-                Decimal(str(tighter.get("max_drawdown_fraction", base.max_drawdown_fraction))),
-            ),
-        )
-    return halal_risk_limits(
-        max_daily_loss_fraction=min(
-            base.max_daily_loss_fraction,
-            Decimal(str(tighter.get("max_daily_loss_fraction", base.max_daily_loss_fraction))),
-        ),
-        max_drawdown_fraction=min(
-            base.max_drawdown_fraction,
-            Decimal(str(tighter.get("max_drawdown_fraction", base.max_drawdown_fraction))),
-        ),
+    daily = min(
+        base.max_daily_loss_fraction,
+        Decimal(str(tighter.get("max_daily_loss_fraction", base.max_daily_loss_fraction))),
     )
+    drawdown = min(
+        base.max_drawdown_fraction,
+        Decimal(str(tighter.get("max_drawdown_fraction", base.max_drawdown_fraction))),
+    )
+    if shariah_mode(config) == "unrestricted":
+        return replace(
+            unrestricted_risk_limits(unrestricted_max_leverage(config)),
+            max_daily_loss_fraction=daily,
+            max_drawdown_fraction=drawdown,
+        )
+    return halal_risk_limits(max_daily_loss_fraction=daily, max_drawdown_fraction=drawdown)
 
 
 def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -315,8 +381,8 @@ def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
     ``SettingsStore`` already rejects locked keys and anything outside its tighten-only
     ranges; ``build_trader`` applies the risk numbers with ``min`` as a second guard.
     The one loosening choice is ``shariah_mode: "unrestricted"`` (owner decision, GUARDRAILS):
-    it allows shorts and leverage up to ``max_leverage``, which is read from the config file
-    only, never from the settings panel.
+    it allows shorts and leverage up to the config's ``unrestricted.max_leverage``; the panel's
+    ``unrestricted.max_leverage`` can only lower that value.
     """
 
     if not path.exists():
@@ -344,6 +410,14 @@ def apply_settings(config: dict[str, Any], path: Path) -> dict[str, Any]:
         "max_position_fraction": str(Decimal(str(values["max_position_pct"])) / pct),
         "max_trades_per_day": int(values["max_trades_per_day"]),
     }
+    unrestricted = dict(out.get("unrestricted") or {})
+    unrestricted["max_leverage"] = str(  # the panel can only tighten the config's value
+        min(
+            unrestricted_max_leverage(out),
+            Decimal(str(values["unrestricted.max_leverage"])),
+        )
+    )
+    out["unrestricted"] = unrestricted
     out["risk_overrides"] = {
         "max_daily_loss_fraction": str(Decimal(str(values["daily_loss_limit_pct"])) / pct),
         "max_drawdown_fraction": str(Decimal(str(values["max_drawdown_pct"])) / pct),
@@ -405,12 +479,59 @@ def _target_vol(value: Any) -> float | None:
     return vol
 
 
-def _core_rebalancer(config: dict[str, Any], store: StateStore) -> CoreRebalancer:
+SIM_INITIAL_CASH = Decimal("100000")
+SIM_FEE_RATE = Decimal("0.0005")
+SIM_SLIPPAGE_BPS = Decimal("1")
+
+
+def _require_unit_contracts(config: dict[str, Any], contracts: dict[str, Any]) -> None:
+    """Fail closed: the risk engine sizes and caps on quantity x price, so a contract with a
+    multiplier or price scale other than 1 would have its exposure understated."""
+
+    by_symbol = {symbol.upper(): spec for symbol, spec in contracts.items()}
+    for symbol in _universe(config):
+        spec = by_symbol.get(symbol)
+        if spec is not None and (spec.multiplier != 1 or spec.price_scale != 1):
+            raise ValueError(
+                f"{symbol}: multiplier {spec.multiplier}, price_scale {spec.price_scale}; "
+                "risk engine is not multiplier-aware yet, so unrestricted mode refuses "
+                "contracts whose multiplier or price_scale is not 1"
+            )
+
+
+def _paper_broker(
+    config: dict[str, Any], store: StateStore
+) -> AlpacaPaperBroker | SimDerivativesBroker:
+    """Alpaca paper for halal and conventional; the simulated book for unrestricted.
+
+    The simulated book is saved in the unrestricted state file, so a restart resumes it.
+    ``unrestricted.max_leverage`` defaults to 2.0; the broker refuses anything above 4.0.
+    """
+
+    if shariah_mode(config) == "unrestricted":
+        contracts = load_contracts(Path(config.get("contracts_path", "config/contracts.json")))
+        _require_unit_contracts(config, contracts)
+        return SimDerivativesBroker(
+            contracts,
+            SIM_INITIAL_CASH,
+            SIM_FEE_RATE,
+            SIM_SLIPPAGE_BPS,
+            unrestricted_max_leverage(config),
+            store=store,
+        )
+    return AlpacaPaperBroker(
+        os.environ.get("APCA_API_KEY_ID", ""), os.environ.get("APCA_API_SECRET_KEY", "")
+    )
+
+
+def _core_rebalancer(
+    config: dict[str, Any],
+    store: StateStore,
+    broker: AlpacaPaperBroker | SimDerivativesBroker,
+) -> CoreRebalancer:
     core = config.get("core") or {}
     return CoreRebalancer(
-        broker=AlpacaPaperBroker(
-            os.environ.get("APCA_API_KEY_ID", ""), os.environ.get("APCA_API_SECRET_KEY", "")
-        ),
+        broker=broker,
         store=store,
         universe=_universe(config),
         shariah=ShariahGate(_profile(config)),
@@ -444,6 +565,7 @@ def _core_rebalancer(config: dict[str, Any], store: StateStore) -> CoreRebalance
         min_notional=Decimal(str(core.get("min_notional", "1.00"))),
         ledger=Ledger(state_path(config)),
         invest_new_cash_immediately=bool(core.get("invest_new_cash_immediately", False)),
+        destination=paper_destination(config),
     )
 
 
@@ -457,9 +579,10 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
     check_mode_switch(config)
     store = StateStore(state_path(config))
     store.set_value("shariah_mode", shariah_mode(config))
+    broker = _paper_broker(config, store)
     core = config.get("core") or {}
     if config.get("strategy") == "core" and core.get("gate", "cost_guard") == "cost_guard":
-        return _core_rebalancer(config, store), config
+        return _core_rebalancer(config, store, broker), config
     if core.get("gate", "cost_guard") not in ("cost_guard", "trade_plan"):
         raise ValueError("core.gate must be 'cost_guard' or 'trade_plan'")
     board = AgentBoard(Path(config.get("board", "state/board.db")))
@@ -494,9 +617,7 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
         cost_model=CostModel(),
     )
     trader = PaperTrader(
-        broker=AlpacaPaperBroker(
-            os.environ.get("APCA_API_KEY_ID", ""), os.environ.get("APCA_API_SECRET_KEY", "")
-        ),
+        broker=broker,
         store=store,
         pipeline=pipeline,
         universe=_universe(config),
@@ -517,6 +638,7 @@ def build_trader(config: dict[str, Any]) -> tuple[Trader, dict[str, Any]]:
             if config.get("broker_stops", True)
             else frozenset()
         ),
+        destination=paper_destination(config),
     )
     return trader, config
 
@@ -550,7 +672,8 @@ def fetch_bars(
     stop = end.date().isoformat()
     key, secret = os.environ.get("APCA_API_KEY_ID", ""), os.environ.get("APCA_API_SECRET_KEY", "")
     stocks, crypto = AlpacaBars(key, secret), AlpacaCryptoBars(key, secret)
-    out: dict[str, Sequence[Bar]] = {}
+    sim = getattr(trader, "broker", None)
+    out: dict[str, Sequence[Bar]] = {}  # keyed by universe symbol, whatever series priced it
     for symbol, item in trader.universe.items():
         if csv_paths and symbol in csv_paths:  # e.g. PSX bars exported from your broker
             try:
@@ -558,16 +681,69 @@ def fetch_bars(
             except (OSError, KeyError, ValueError) as exc:
                 trader.store.log("warning", "data", f"{symbol} csv: {exc!r}")
             continue
-        source = crypto if item.instrument.asset_class is AssetClass.CRYPTO else stocks
+        is_crypto = item.instrument.asset_class is AssetClass.CRYPTO
+        source = crypto if is_crypto else stocks
+        series = symbol
+        if isinstance(sim, SimDerivativesBroker):  # unrestricted: price from the spec's series
+            try:
+                series = sim.data_symbol(symbol)
+            except ValueError as exc:
+                trader.store.log("warning", "data", f"{symbol}: {exc}")
+                continue
+            if is_crypto:  # Alpaca's crypto feed names BTC-USD as BTC/USD
+                series = series.replace("-", "/")
 
-        def load(source: Any = source, symbol: str = symbol) -> list[Bar]:
-            return retry(lambda: source.bars(symbol, start, stop, timeframe))
+        def load(source: Any = source, series: str = series) -> list[Bar]:
+            return retry(lambda: source.bars(series, start, stop, timeframe))
 
         try:
             out[symbol] = breaker.call(load)
         except Exception as exc:
             trader.store.log("warning", "data", f"{symbol}: {exc!r}")
     return out
+
+
+def feed_marks(trader: Trader, bars: dict[str, Sequence[Bar]]) -> None:
+    """Give the simulated book each symbol's latest close (Alpaca prices its own orders).
+
+    A symbol with no tradable contract spec gets no mark and is logged; its orders are
+    rejected by the broker rather than priced from a guess.
+    """
+
+    broker = getattr(trader, "broker", None)
+    if not isinstance(broker, SimDerivativesBroker):
+        return
+    for symbol, series in bars.items():
+        item = trader.universe.get(symbol)
+        if item is None or not series:
+            continue
+        try:
+            broker.update_mark(item.instrument.instrument_id, series[-1].close, series[-1].time)
+        except ValueError as exc:
+            trader.store.log("warning", "data", f"{symbol}: no simulated mark: {exc}")
+
+
+def refuse_unrestricted_if_live(config: dict[str, Any]) -> None:
+    """Unrestricted mode is paper and backtest only: refuse to start while live is switched on.
+
+    A live-trading setting that fails its own interlock still counts as live being requested.
+    """
+
+    if shariah_mode(config) != "unrestricted":
+        return
+    from pydantic import ValidationError
+
+    from quant_os_core.settings import Settings
+
+    try:
+        live = Settings().live_trading_enabled
+    except ValidationError:
+        live = True
+    if live:
+        raise SystemExit(
+            "cannot start in unrestricted mode while live trading is enabled: unrestricted "
+            "is paper and backtest only. Turn live trading off first."
+        )
 
 
 EXIT_REFUSED = 3  # a deliberate start-up refusal (mode switch, bad config), not a crash
@@ -645,11 +821,12 @@ def main(argv: list[str] | None = None) -> int:
             raw = apply_settings(
                 raw, settings_path_for(args.config, Path(raw.get("state", "state/trading.db")))
             )
+            refuse_unrestricted_if_live(raw)  # unrestricted never runs live (owner, 1 Dec 2026)
             trader, config = build_trader(raw)
         except ValueError as exc:  # config problems only; broker errors below must crash
             print(f"invalid config: {exc}", file=sys.stderr)
             return EXIT_REFUSED
-        check_account_owner(config, getattr(trader, "broker", None))
+        check_account_owner(config, owner_check_broker(config, trader))
     except SystemExit as exc:
         if not isinstance(exc.code, str):
             raise
@@ -659,10 +836,11 @@ def main(argv: list[str] | None = None) -> int:
         trader.alerts.send(
             "warning",
             "unrestricted mode",
-            "started in unrestricted mode: NOT halal; margin, leverage, shorting and "
-            f"derivatives are allowed for paper trading only (state file {state_path(config)})",
+            "started in unrestricted mode: derivatives, shorts and margin are enabled and "
+            "trades are NOT halal; paper only, live trading stays blocked "
+            f"(state file {state_path(config)})",
         )
-    if shariah_mode(config) == "conventional":
+    elif shariah_mode(config) == "conventional":
         trader.alerts.send(
             "warning",
             "conventional mode",
@@ -681,6 +859,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.once or due_now(trader.store, now, interval):
             try:
                 bars = fetch_bars(trader, timeframe, lookback, data_breaker, config.get("bars_csv"))
+                feed_marks(trader, bars)
                 report = trader.step(now, bars)
                 print(
                     f"{now:%Y-%m-%d %H:%M} entries={report.entries_submitted} "

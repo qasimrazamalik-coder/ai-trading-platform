@@ -1,0 +1,27 @@
+{
+  "_note": "Unrestricted mode (NOT halal; paper and backtest only, never live). Example for the RUNBOOK backtest command: the two tradable contracts in config/contracts.json. BTC-PERP is priced from the BTC-USD series, SPY from SPY. Copy it before changing it.",
+  "shariah_mode": "unrestricted",
+  "contracts_path": "config/contracts.json",
+  "unrestricted": {
+    "max_leverage": "2.0"
+  },
+  "dial": "balanced",
+  "signal": "donchian",
+  "state": "state/unrestricted_backtest.db",
+  "board": "state/unrestricted_backtest.board.db",
+  "timeframe": "1Day",
+  "interval_minutes": 1440,
+  "lookback_days": 320,
+  "alerts": {},
+  "universe": [
+    {
+      "symbol": "BTC-PERP",
+      "asset_class": "crypto",
+      "token_category": "layer1"
+    },
+    {
+      "symbol": "SPY",
+      "asset_class": "equity"
+    }
+  ]
+}
