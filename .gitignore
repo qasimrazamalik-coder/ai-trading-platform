@@ -26,5 +26,6 @@ node_modules/
 /state/
 apps/web/zoo.json
 apps/web/lab.json
+apps/web/agents.json
 apps/web/test-results/
 apps/web/playwright-report/

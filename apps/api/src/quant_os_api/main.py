@@ -16,6 +16,7 @@ from quant_os_api.security import (
     default_token_provider,
     first_message_authorised,
 )
+from quant_os_core.agentos import Budget, ChiefOrchestrator, contract, roster
 from quant_os_core.backtesting.models import OrderSide, OrderType, TimeInForce
 from quant_os_core.execution import BrokerOrderRequest, default_adapter_catalog
 from quant_os_core.execution.models import BrokerOrderState
@@ -245,6 +246,17 @@ class LabRequest(BaseModel):
     cost_bps: float = Field(default=10.0, ge=0, le=100)
     rebalance_every: int = Field(default=21, ge=1, le=63)
     seed: int = Field(default=7, ge=0, lt=2**31)
+
+
+class AgentCycleRequest(BaseModel):
+    scenario: Literal["trending", "choppy", "crash"] = "trending"
+    seed: int = Field(default=7, ge=0, lt=2**31)
+    cycles: int = Field(default=1, ge=1, le=3)
+    mode: Literal["paper", "live"] = "paper"
+
+
+# Events of the last cycle run in this process (GET /agents/events); empty until a run.
+_last_agent_events: list[dict[str, object]] = []
 
 
 @asynccontextmanager
@@ -600,6 +612,29 @@ def lab_run(request: LabRequest) -> dict[str, object]:
     """Compare capital allocators on a synthetic scenario. Research only: no orders."""
     params = LabParams(request.scenario, request.cost_bps, request.rebalance_every, request.seed)
     return run_lab(params)
+
+
+@app.get("/agents")
+def agents_roster() -> dict[str, object]:
+    """The agent chain of command: chief, team leads and working agents."""
+    return {"roster": roster()}
+
+
+@app.post("/agents/cycle")
+def agents_cycle(request: AgentCycleRequest) -> dict[str, object]:
+    """Run agent cycles on synthetic data. Paper only: live mode yields a refuse event."""
+    chief = ChiefOrchestrator(budget=Budget(max_cycles=3, max_backtests=3))
+    reports = chief.run_cycles(
+        [request.scenario] * request.cycles, request.seed, request.mode, seed_step=1
+    )
+    _last_agent_events[:] = reports[-1].log.to_dict()
+    return contract(reports)
+
+
+@app.get("/agents/events")
+def agents_events() -> dict[str, object]:
+    """Events from the last agent cycle run in this process, or an empty list."""
+    return {"events": list(_last_agent_events)}
 
 
 @app.get("/zoo", response_model=ZooResponse)
